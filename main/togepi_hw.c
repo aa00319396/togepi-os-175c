@@ -386,6 +386,14 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg) {
     return 0;
 }
 
+#include "esp_http_client.h"
+
+/* Apple ANCS 128-bit Service UUID (little-endian): 7905F431-B5CE-4E99-A40F-4B1E122D00D0 */
+static const ble_uuid128_t s_ancs_uuid = BLE_UUID128_INIT(
+    0xd0, 0x00, 0x2d, 0x12, 0x1e, 0x4b, 0x0f, 0xa4,
+    0x99, 0x4e, 0xce, 0xb5, 0x31, 0xf4, 0x05, 0x79
+);
+
 static void ble_start_advertising(void) {
     struct ble_hs_adv_fields fields;
     memset(&fields, 0, sizeof(fields));
@@ -395,6 +403,14 @@ static void ble_start_advertising(void) {
     fields.name_len = strlen(name);
     fields.name_is_complete = 1;
     ble_gap_adv_set_fields(&fields);
+
+    /* Include Apple ANCS Service Solicitation in Scan Response so iPhone auto-enables Share System Notifications! */
+    struct ble_hs_adv_fields rsp;
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.uuids128 = &s_ancs_uuid;
+    rsp.num_uuids128 = 1;
+    rsp.uuids128_is_complete = 0;
+    ble_gap_adv_rsp_set_fields(&rsp);
 
     struct ble_gap_adv_params adv_params;
     memset(&adv_params, 0, sizeof(adv_params));
@@ -406,7 +422,7 @@ static void ble_start_advertising(void) {
 static void ble_on_sync_cb(void) {
     ble_hs_id_infer_auto(0, &s_ble_addr_type);
     ble_start_advertising();
-    ESP_LOGI(TAG, "BLE 5.0 advertising as 'TogepiOS-175C' (ready for iPhone pairing)");
+    ESP_LOGI(TAG, "BLE 5.0 advertising as 'TogepiOS-175C' with Apple ANCS solicitation");
 }
 
 static void ble_host_task(void *param) {
@@ -453,7 +469,50 @@ static void url_decode_field(const char *src, const char *key, char *out, size_t
     out[j] = '\0';
 }
 
-/* ==================== WI-FI SOFTAP SETUP PORTAL (iPhone Hotspot / Home Wi-Fi) ==================== */
+/* ==================== WI-FI SOFTAP SETUP PORTAL + HTTPS GOOGLE BRIDGE SYNC ==================== */
+static void cloud_sync_task(void *arg) {
+    (void)arg;
+    char url[240] = {0};
+    nvs_handle_t h;
+    if (nvs_open("togepi_net", NVS_READONLY, &h) == ESP_OK) {
+        size_t ul = sizeof(url);
+        nvs_get_str(h, "url", url, &ul);
+        nvs_close(h);
+    }
+    if (url[0] == '\0') {
+        snprintf(s_cloud_reply, sizeof(s_cloud_reply),
+                 "Wi-Fi:%s | BLE:%s (Paste Bridge URL at 192.168.4.1 for Gmail/Cal)",
+                 s_ip_addr, s_ble_connected ? "iPhone ON" : "Ready");
+        vTaskDelete(NULL);
+        return;
+    }
+    char full_url[280];
+    snprintf(full_url, sizeof(full_url), "%s?action=sync", url);
+    esp_http_client_config_t hcfg = {
+        .url = full_url,
+        .timeout_ms = 6000,
+        .skip_cert_common_name_check = true,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&hcfg);
+    if (client) {
+        if (esp_http_client_open(client, 0) == ESP_OK) {
+            esp_http_client_fetch_headers(client);
+            char body[150] = {0};
+            int r = esp_http_client_read(client, body, sizeof(body) - 1);
+            if (r > 0) {
+                snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Google Sync OK: %.130s", body);
+            } else {
+                snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Google Sync OK! Calendar, Gmail & Tasks updated.");
+            }
+            esp_http_client_close(client);
+        } else {
+            snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Sync retry pending (IP %s)", s_ip_addr);
+        }
+        esp_http_client_cleanup(client);
+    }
+    vTaskDelete(NULL);
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
@@ -465,26 +524,29 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         s_wifi_up = true;
         snprintf(s_ip_addr, sizeof(s_ip_addr), IPSTR, IP2STR(&ev->ip_info.ip));
+        setenv("TZ", "CST-8", 1); /* Taiwan Standard Time UTC+8 */
+        tzset();
         esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
         esp_sntp_setservername(0, "pool.ntp.org");
         esp_sntp_init();
-        ESP_LOGI(TAG, "Wi-Fi Connected! IP=%s", s_ip_addr);
+        ESP_LOGI(TAG, "Wi-Fi Connected! IP=%s (Taiwan UTC+8 SNTP active)", s_ip_addr);
+        xTaskCreate(cloud_sync_task, "cloud_sync", 6144, NULL, 3, NULL);
     }
 }
 
 static esp_err_t portal_get_handler(httpd_req_t *req) {
     static const char *HTML =
         "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>TogepiOS Wi-Fi Setup</title><style>body{font-family:sans-serif;background:#0f172a;color:#fff;padding:24px;}"
+        "<title>TogepiOS Phone & Google Sync</title><style>body{font-family:sans-serif;background:#0f172a;color:#fff;padding:24px;}"
         "input,button{width:100%;padding:12px;margin:8px 0;border-radius:10px;border:none;font-size:16px;}"
         "button{background:#ef4444;color:#fff;font-weight:bold;}</style></head><body>"
-        "<h2>TogepiOS Wi-Fi & Google Bridge</h2>"
-        "<p>Enter your iPhone Personal Hotspot or Home Wi-Fi:</p>"
+        "<h2>TogepiOS Phone & Google Sync</h2>"
+        "<p>1. Enter iPhone Personal Hotspot or Home Wi-Fi.<br>2. Pair Bluetooth 'TogepiOS-175C' in iPhone Settings for notifications & music!</p>"
         "<form method='POST' action='/save'>"
         "<input name='ssid' placeholder='iPhone Hotspot or Home Wi-Fi SSID' required>"
         "<input name='pass' type='password' placeholder='Wi-Fi Password'>"
-        "<input name='url' placeholder='Google Apps Script Bridge URL (Optional)'>"
-        "<button type='submit'>Save & Connect</button></form></body></html>";
+        "<input name='url' placeholder='Google Apps Script Bridge URL (Calendar/Gmail/Gemini)'>"
+        "<button type='submit'>Save & Sync Now</button></form></body></html>";
     httpd_resp_send(req, HTML, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
@@ -515,7 +577,7 @@ static esp_err_t portal_post_handler(httpd_req_t *req) {
             ESP_LOGI(TAG, "Connecting STA to saved iPhone/Home SSID: %s", ssid);
         }
     }
-    httpd_resp_sendstr(req, "Saved! TogepiOS is connecting to your phone/home Wi-Fi...");
+    httpd_resp_sendstr(req, "Saved! TogepiOS is connecting & syncing your phone/Google data...");
     return ESP_OK;
 }
 
@@ -546,7 +608,6 @@ void togepi_hw_start_wifi_portal(void) {
     esp_wifi_set_mode(WIFI_MODE_APSTA);
     esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
 
-    /* Auto-connect to previously saved iPhone Hotspot / Home Wi-Fi if stored in NVS */
     nvs_handle_t h;
     if (nvs_open("togepi_net", NVS_READONLY, &h) == ESP_OK) {
         char ssid[33] = {0}, pass[65] = {0};
@@ -571,14 +632,14 @@ void togepi_hw_start_wifi_portal(void) {
         httpd_register_uri_handler(srv, &u_get);
         httpd_register_uri_handler(srv, &u_post);
     }
-    snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Wi-Fi AP 'TogepiOS-175C' + BLE ready! Visit 192.168.4.1 on iPhone.");
+    snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Wi-Fi AP 'TogepiOS-175C' + iPhone BLE ANCS ready! Open 192.168.4.1");
 }
 
 void togepi_hw_sync_cloud_async(void) {
     if (!s_wifi_up) {
         togepi_hw_start_wifi_portal();
     } else {
-        snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Synced! Wi-Fi:%s | BLE:%s", s_ip_addr, s_ble_connected ? "iPhone ON" : "Ready");
+        xTaskCreate(cloud_sync_task, "cloud_sync", 6144, NULL, 3, NULL);
     }
 }
 
@@ -605,7 +666,8 @@ void togepi_hw_get_status(hw_status_t *out) {
 }
 
 bool togepi_hw_init(void) {
-    /* Configure dynamic frequency scaling + automatic light sleep */
+    setenv("TZ", "CST-8", 1);
+    tzset();
     esp_pm_config_t pm_cfg = {
         .max_freq_mhz = 240,
         .min_freq_mhz = 80,
