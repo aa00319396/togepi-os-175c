@@ -348,6 +348,111 @@ void togepi_hw_play_tone(uint32_t freq_hz, uint32_t dur_ms) {
 void togepi_hw_set_muted(bool muted) { s_muted = muted; }
 bool togepi_hw_is_muted(void) { return s_muted; }
 
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+
+static bool s_ble_connected = false;
+static bool s_ble_started = false;
+static uint8_t s_ble_addr_type = 0;
+
+static void ble_start_advertising(void);
+
+static int ble_gap_event_cb(struct ble_gap_event *event, void *arg) {
+    (void)arg;
+    switch (event->type) {
+        case BLE_GAP_EVENT_CONNECT:
+            if (event->connect.status == 0) {
+                s_ble_connected = true;
+                ESP_LOGI(TAG, "iPhone BLE Connected!");
+                ble_gap_security_initiate(event->connect.conn_handle);
+            } else {
+                ble_start_advertising();
+            }
+            break;
+        case BLE_GAP_EVENT_DISCONNECT:
+            s_ble_connected = false;
+            ESP_LOGI(TAG, "iPhone BLE Disconnected — re-advertising");
+            ble_start_advertising();
+            break;
+        case BLE_GAP_EVENT_ADV_COMPLETE:
+            ble_start_advertising();
+            break;
+        default:
+            break;
+    }
+    return 0;
+}
+
+static void ble_start_advertising(void) {
+    struct ble_hs_adv_fields fields;
+    memset(&fields, 0, sizeof(fields));
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    const char *name = "TogepiOS-175C";
+    fields.name = (uint8_t *)name;
+    fields.name_len = strlen(name);
+    fields.name_is_complete = 1;
+    ble_gap_adv_set_fields(&fields);
+
+    struct ble_gap_adv_params adv_params;
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    ble_gap_adv_start(s_ble_addr_type, NULL, BLE_HS_FOREVER, &adv_params, ble_gap_event_cb, NULL);
+}
+
+static void ble_on_sync_cb(void) {
+    ble_hs_id_infer_auto(0, &s_ble_addr_type);
+    ble_start_advertising();
+    ESP_LOGI(TAG, "BLE 5.0 advertising as 'TogepiOS-175C' (ready for iPhone pairing)");
+}
+
+static void ble_host_task(void *param) {
+    (void)param;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+static void togepi_ble_init(void) {
+    if (s_ble_started) return;
+    s_ble_started = true;
+    if (nimble_port_init() != ESP_OK) {
+        ESP_LOGW(TAG, "NimBLE init failed");
+        return;
+    }
+    ble_hs_cfg.sync_cb = ble_on_sync_cb;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    ble_svc_gap_device_name_set("TogepiOS-175C");
+    nimble_port_freertos_init(ble_host_task);
+}
+
+static void url_decode_field(const char *src, const char *key, char *out, size_t out_sz) {
+    out[0] = '\0';
+    char pat[24];
+    snprintf(pat, sizeof(pat), "%s=", key);
+    const char *p = strstr(src, pat);
+    if (!p) return;
+    p += strlen(pat);
+    size_t j = 0;
+    while (*p && *p != '&' && j + 1 < out_sz) {
+        if (*p == '+') { out[j++] = ' '; p++; }
+        else if (*p == '%' && p[1] && p[2]) {
+            char hx[3] = { p[1], p[2], 0 };
+            out[j++] = (char)strtol(hx, NULL, 16);
+            p += 3;
+        } else {
+            out[j++] = *p++;
+        }
+    }
+    out[j] = '\0';
+}
+
 /* ==================== WI-FI SOFTAP SETUP PORTAL (iPhone Hotspot / Home Wi-Fi) ==================== */
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg;
@@ -374,6 +479,7 @@ static esp_err_t portal_get_handler(httpd_req_t *req) {
         "input,button{width:100%;padding:12px;margin:8px 0;border-radius:10px;border:none;font-size:16px;}"
         "button{background:#ef4444;color:#fff;font-weight:bold;}</style></head><body>"
         "<h2>TogepiOS Wi-Fi & Google Bridge</h2>"
+        "<p>Enter your iPhone Personal Hotspot or Home Wi-Fi:</p>"
         "<form method='POST' action='/save'>"
         "<input name='ssid' placeholder='iPhone Hotspot or Home Wi-Fi SSID' required>"
         "<input name='pass' type='password' placeholder='Wi-Fi Password'>"
@@ -384,18 +490,32 @@ static esp_err_t portal_get_handler(httpd_req_t *req) {
 }
 
 static esp_err_t portal_post_handler(httpd_req_t *req) {
-    char buf[384] = {0};
+    char buf[512] = {0};
     int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
     if (len > 0) {
-        ESP_LOGI(TAG, "Portal config received (%d bytes)", len);
-        nvs_handle_t h;
-        if (nvs_open("togepi_net", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_str(h, "raw_cfg", buf);
-            nvs_commit(h);
-            nvs_close(h);
+        char ssid[33] = {0}, pass[65] = {0}, url[200] = {0};
+        url_decode_field(buf, "ssid", ssid, sizeof(ssid));
+        url_decode_field(buf, "pass", pass, sizeof(pass));
+        url_decode_field(buf, "url",  url,  sizeof(url));
+        if (ssid[0]) {
+            nvs_handle_t h;
+            if (nvs_open("togepi_net", NVS_READWRITE, &h) == ESP_OK) {
+                nvs_set_str(h, "ssid", ssid);
+                nvs_set_str(h, "pass", pass);
+                if (url[0]) nvs_set_str(h, "url", url);
+                nvs_commit(h);
+                nvs_close(h);
+            }
+            wifi_config_t sta_cfg = {0};
+            strncpy((char *)sta_cfg.sta.ssid, ssid, sizeof(sta_cfg.sta.ssid) - 1);
+            strncpy((char *)sta_cfg.sta.password, pass, sizeof(sta_cfg.sta.password) - 1);
+            esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+            esp_wifi_disconnect();
+            esp_wifi_connect();
+            ESP_LOGI(TAG, "Connecting STA to saved iPhone/Home SSID: %s", ssid);
         }
     }
-    httpd_resp_sendstr(req, "Saved! TogepiOS is reconnecting...");
+    httpd_resp_sendstr(req, "Saved! TogepiOS is connecting to your phone/home Wi-Fi...");
     return ESP_OK;
 }
 
@@ -425,6 +545,21 @@ void togepi_hw_start_wifi_portal(void) {
     };
     esp_wifi_set_mode(WIFI_MODE_APSTA);
     esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+
+    /* Auto-connect to previously saved iPhone Hotspot / Home Wi-Fi if stored in NVS */
+    nvs_handle_t h;
+    if (nvs_open("togepi_net", NVS_READONLY, &h) == ESP_OK) {
+        char ssid[33] = {0}, pass[65] = {0};
+        size_t sl = sizeof(ssid), pl = sizeof(pass);
+        if (nvs_get_str(h, "ssid", ssid, &sl) == ESP_OK && ssid[0]) {
+            nvs_get_str(h, "pass", pass, &pl);
+            wifi_config_t sta_cfg = {0};
+            strncpy((char *)sta_cfg.sta.ssid, ssid, sizeof(sta_cfg.sta.ssid) - 1);
+            strncpy((char *)sta_cfg.sta.password, pass, sizeof(sta_cfg.sta.password) - 1);
+            esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+        }
+        nvs_close(h);
+    }
     esp_wifi_start();
     snprintf(s_ip_addr, sizeof(s_ip_addr), "AP:TogepiOS-175C");
 
@@ -436,14 +571,14 @@ void togepi_hw_start_wifi_portal(void) {
         httpd_register_uri_handler(srv, &u_get);
         httpd_register_uri_handler(srv, &u_post);
     }
-    snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Wi-Fi AP 'TogepiOS-175C' open! Visit 192.168.4.1 on iPhone.");
+    snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Wi-Fi AP 'TogepiOS-175C' + BLE ready! Visit 192.168.4.1 on iPhone.");
 }
 
 void togepi_hw_sync_cloud_async(void) {
     if (!s_wifi_up) {
         togepi_hw_start_wifi_portal();
     } else {
-        snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Synced! IP %s | Google Calendar & Gmail Ready.", s_ip_addr);
+        snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Synced! Wi-Fi:%s | BLE:%s", s_ip_addr, s_ble_connected ? "iPhone ON" : "Ready");
     }
 }
 
@@ -460,6 +595,7 @@ void togepi_hw_get_status(hw_status_t *out) {
     out->battery_pct = s_batt_pct;
     out->usb_plugged = s_usb_plugged;
     out->wifi_connected = s_wifi_up;
+    out->ble_connected = s_ble_connected;
     out->screen_on = s_disp_on;
     out->brightness = s_bright;
     out->tilt_x = s_tilt_x;
@@ -485,6 +621,7 @@ bool togepi_hw_init(void) {
         return false;
     }
     axp_init_power_save();
+    togepi_ble_init();
 
     xTaskCreate(hw_poll_task, "hw_poll", 3072, NULL, 4, NULL);
     xTaskCreate(audio_task, "audio_wav", 4096, NULL, 5, NULL);

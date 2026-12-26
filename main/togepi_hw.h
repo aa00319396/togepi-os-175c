@@ -22,6 +22,7 @@ typedef struct {
     int battery_pct;
     bool usb_plugged;
     bool wifi_connected;
+    bool ble_connected;
     bool screen_on;
     int brightness;
     float tilt_x;
