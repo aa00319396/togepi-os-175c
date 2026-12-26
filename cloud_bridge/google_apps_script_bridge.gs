@@ -61,7 +61,7 @@ function handleRequest_(params, body) {
         tz: Session.getScriptTimeZone()
       });
     }
-    if (action === 'sync_all') return jsonOut_(syncAll_(props));
+    if (action === 'sync_all' || action === 'sync') return jsonOut_(syncAll_(props));
     if (action === 'calendar') return jsonOut_(getCalendarEvents_());
     if (action === 'add_event') return jsonOut_(addCalendarEvent_(params));
     if (action === 'gmail') return jsonOut_(getGmailDigest_(props));

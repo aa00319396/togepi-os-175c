@@ -13,8 +13,10 @@
 #include "assets_manifest.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #include <sys/stat.h>
 
 #include "freertos/FreeRTOS.h"
@@ -92,9 +94,10 @@ static void push_evt(hw_event_t e) {
 static esp_err_t panel_cmd(uint8_t cmd, const uint8_t *param, size_t len) {
     if (!s_io) return ESP_ERR_INVALID_STATE;
     uint32_t lcd_cmd = ((uint32_t)0x02 << 24) | ((uint32_t)cmd << 8);
-    togepi_hw_lock();
+    /* Timed lock prevents self-deadlock if called from an LVGL timer callback that already owns the lock */
+    bool locked = (esp_lv_adapter_lock(20) == ESP_OK);
     esp_err_t r = esp_lcd_panel_io_tx_param(s_io, lcd_cmd, param, len);
-    togepi_hw_unlock();
+    if (locked) esp_lv_adapter_unlock();
     return r;
 }
 
@@ -122,9 +125,9 @@ void togepi_hw_display_on(bool on) {
         vTaskDelay(pdMS_TO_TICKS(120));
         esp_lcd_panel_disp_on_off(s_panel, true);
         togepi_hw_set_brightness(s_bright);
-        togepi_hw_lock();
+        bool locked = (esp_lv_adapter_lock(20) == ESP_OK);
         if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
-        togepi_hw_unlock();
+        if (locked) esp_lv_adapter_unlock();
     } else {
         togepi_hw_set_brightness(0);
         esp_lcd_panel_disp_on_off(s_panel, false); /* DISPOFF */
@@ -145,6 +148,7 @@ static bool display_start(void) {
         .max_transfer_sz = BSP_LCD_H_RES * BSP_LCD_V_RES * BSP_LCD_BITS_PER_PIXEL / 8,
     };
     if (bsp_display_new(&dcfg, &s_panel, &s_io) != ESP_OK) return false;
+    esp_lcd_panel_disp_on_off(s_panel, true); /* Required: bsp_display_new leaves panel OFF by default */
     togepi_hw_set_brightness(0);
 
     esp_lv_adapter_display_config_t disp_cfg = {
@@ -189,6 +193,7 @@ static bool axp_wr(uint8_t reg, uint8_t v) {
 }
 
 static void axp_init_power_save(void) {
+    bsp_i2c_init();
     i2c_master_bus_handle_t bus = bsp_i2c_get_handle();
     if (!bus) return;
     i2c_device_config_t cfg = {
@@ -473,10 +478,12 @@ static void url_decode_field(const char *src, const char *key, char *out, size_t
 static void cloud_sync_task(void *arg) {
     (void)arg;
     char url[240] = {0};
+    char sec[64] = {0};
     nvs_handle_t h;
     if (nvs_open("togepi_net", NVS_READONLY, &h) == ESP_OK) {
-        size_t ul = sizeof(url);
+        size_t ul = sizeof(url), sl = sizeof(sec);
         nvs_get_str(h, "url", url, &ul);
+        nvs_get_str(h, "secret", sec, &sl);
         nvs_close(h);
     }
     if (url[0] == '\0') {
@@ -486,8 +493,10 @@ static void cloud_sync_task(void *arg) {
         vTaskDelete(NULL);
         return;
     }
-    char full_url[280];
-    snprintf(full_url, sizeof(full_url), "%s?action=sync", url);
+    char full_url[360];
+    char sep = strchr(url, '?') ? '&' : '?';
+    if (sec[0]) snprintf(full_url, sizeof(full_url), "%s%caction=sync_all&secret=%s", url, sep, sec);
+    else snprintf(full_url, sizeof(full_url), "%s%caction=sync_all", url, sep);
     esp_http_client_config_t hcfg = {
         .url = full_url,
         .timeout_ms = 6000,
@@ -526,9 +535,11 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         snprintf(s_ip_addr, sizeof(s_ip_addr), IPSTR, IP2STR(&ev->ip_info.ip));
         setenv("TZ", "CST-8", 1); /* Taiwan Standard Time UTC+8 */
         tzset();
-        esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
-        esp_sntp_setservername(0, "pool.ntp.org");
-        esp_sntp_init();
+        if (!esp_sntp_enabled()) {
+            esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+            esp_sntp_setservername(0, "pool.ntp.org");
+            esp_sntp_init();
+        }
         ESP_LOGI(TAG, "Wi-Fi Connected! IP=%s (Taiwan UTC+8 SNTP active)", s_ip_addr);
         xTaskCreate(cloud_sync_task, "cloud_sync", 6144, NULL, 3, NULL);
     }
@@ -546,25 +557,28 @@ static esp_err_t portal_get_handler(httpd_req_t *req) {
         "<input name='ssid' placeholder='iPhone Hotspot or Home Wi-Fi SSID' required>"
         "<input name='pass' type='password' placeholder='Wi-Fi Password'>"
         "<input name='url' placeholder='Google Apps Script Bridge URL (Calendar/Gmail/Gemini)'>"
+        "<input name='secret' placeholder='Bridge DEVICE_SECRET (optional)'>"
         "<button type='submit'>Save & Sync Now</button></form></body></html>";
     httpd_resp_send(req, HTML, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
 static esp_err_t portal_post_handler(httpd_req_t *req) {
-    char buf[512] = {0};
+    char buf[640] = {0};
     int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
     if (len > 0) {
-        char ssid[33] = {0}, pass[65] = {0}, url[200] = {0};
+        char ssid[33] = {0}, pass[65] = {0}, url[240] = {0}, sec[64] = {0};
         url_decode_field(buf, "ssid", ssid, sizeof(ssid));
         url_decode_field(buf, "pass", pass, sizeof(pass));
         url_decode_field(buf, "url",  url,  sizeof(url));
+        url_decode_field(buf, "secret", sec, sizeof(sec));
         if (ssid[0]) {
             nvs_handle_t h;
             if (nvs_open("togepi_net", NVS_READWRITE, &h) == ESP_OK) {
                 nvs_set_str(h, "ssid", ssid);
                 nvs_set_str(h, "pass", pass);
                 if (url[0]) nvs_set_str(h, "url", url);
+                if (sec[0]) nvs_set_str(h, "secret", sec);
                 nvs_commit(h);
                 nvs_close(h);
             }
@@ -675,23 +689,26 @@ static esp_codec_dev_handle_t s_mic = NULL;
 
 static void imu_init_and_poll_task(void *arg) {
     (void)arg;
+    bsp_i2c_init();
     i2c_master_bus_handle_t bus = bsp_i2c_get_handle();
-    if (!bus || qmi8658_init(&s_imu, bus, 0x6B) != ESP_OK) {
+    if (!bus || (qmi8658_init(&s_imu, bus, QMI8658_ADDRESS_HIGH) != ESP_OK &&
+                 qmi8658_init(&s_imu, bus, QMI8658_ADDRESS_LOW) != ESP_OK)) {
         ESP_LOGW(TAG, "QMI8658 IMU not detected");
         vTaskDelete(NULL);
         return;
     }
     qmi8658_set_accel_range(&s_imu, QMI8658_ACCEL_RANGE_4G);
     qmi8658_set_accel_odr(&s_imu, QMI8658_ACCEL_ODR_125HZ);
+    qmi8658_set_accel_unit_mg(&s_imu, true);
     qmi8658_enable_accel(&s_imu, true);
     s_imu_ok = true;
-    ESP_LOGI(TAG, "QMI8658 6-axis IMU ready (Lift-to-Wake + Pokewalker + Bubble Level)");
+    ESP_LOGI(TAG, "QMI8658 6-axis IMU ready in mg units (Lift-to-Wake + Pokewalker + Bubble Level)");
 
     int64_t last_step_us = 0;
     bool was_flat = false;
     while (1) {
         float x = 0, y = 0, z = 1000.0f;
-        if (qmi8658_read_accel(&s_imu, &x, &y, &z) == ESP_OK) {
+        if (qmi8658_read_accel_mg(&s_imu, &x, &y, &z) == ESP_OK) {
             s_ax_mg = x; s_ay_mg = y; s_az_mg = z;
             s_tilt_x = fmaxf(-1.0f, fminf(1.0f, x / 700.0f));
             s_tilt_y = fmaxf(-1.0f, fminf(1.0f, y / 700.0f));
@@ -825,6 +842,16 @@ bool togepi_hw_init(void) {
     }
     axp_init_power_save();
     togepi_ble_init();
+
+    /* Auto-reconnect saved iPhone Hotspot / Home Wi-Fi silently if previously configured */
+    nvs_handle_t h;
+    if (nvs_open("togepi_net", NVS_READONLY, &h) == ESP_OK) {
+        char ssid[33] = {0};
+        size_t sl = sizeof(ssid);
+        bool has_ssid = (nvs_get_str(h, "ssid", ssid, &sl) == ESP_OK && ssid[0] != '\0');
+        nvs_close(h);
+        if (has_ssid) togepi_hw_start_wifi_portal();
+    }
 
     xTaskCreate(hw_poll_task, "hw_poll", 3072, NULL, 4, NULL);
     xTaskCreate(audio_task, "audio_wav", 4096, NULL, 5, NULL);
