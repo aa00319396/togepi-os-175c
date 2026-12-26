@@ -1,0 +1,90 @@
+name: Build TogepiOS Firmware & Deploy 1-Click Web Flasher
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Pre-answer LVGL optional solver switches
+        run: |
+          mkdir -p build/config
+          cat > build/config/sdkconfig.json <<'JSON'
+          {
+            "LV_USE_FREETYPE": false,
+            "LV_USE_LIBJPEG_TURBO": false,
+            "LV_USE_LIBPNG": false,
+            "LV_USE_LZ4": false
+          }
+          JSON
+
+      - name: Compile ESP32-S3 Firmware + 16MB LittleFS Assets
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5
+          target: esp32s3
+
+      - name: Package Web Flasher Binaries & Manifest
+        run: |
+          ls -lh build/bootloader/bootloader.bin build/partition_table/partition-table.bin build/togepi_os.bin build/assets.bin
+          mkdir -p docs
+          cp build/bootloader/bootloader.bin           docs/bootloader.bin
+          cp build/partition_table/partition-table.bin docs/partition-table.bin
+          cp build/togepi_os.bin                       docs/togepi_os.bin
+          cp build/assets.bin                          docs/assets.bin
+          cat > docs/manifest.json <<'JSON'
+          {
+            "name": "TogepiOS v1.0 (Waveshare 1.75C)",
+            "version": "1.0.0",
+            "new_install_prompt_erase": true,
+            "builds": [
+              {
+                "chipFamily": "ESP32-S3",
+                "parts": [
+                  { "path": "bootloader.bin",      "offset": 0 },
+                  { "path": "partition-table.bin", "offset": 32768 },
+                  { "path": "togepi_os.bin",       "offset": 65536 },
+                  { "path": "assets.bin",          "offset": 6356992 }
+                ]
+              }
+            ]
+          }
+          JSON
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: togepi-os-esp32s3-binaries
+          retention-days: 30
+          path: docs/
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/
+
+  deploy-pages:
+    needs: build-firmware
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy 1-Click Web Flasher to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4

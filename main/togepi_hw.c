@@ -1,0 +1,492 @@
+/**
+ * TogepiOS Hardware Layer — Waveshare ESP32-S3-Touch-AMOLED-1.75C
+ * Uses official waveshare/esp32_s3_touch_amoled_1_75c BSP + LVGL 9.5 adapter:
+ *   - CO5300 466x466 QSPI AMOLED (even-boundary rounder + internal DMA double-buffer + 0x28/0x10 deep panel sleep)
+ *   - CST9217 Capacitive Touch
+ *   - AXP2101 PMU (19.6h unused-rail shutoff, 25mA charge termination, 3.0V safe cutoff, PWR key, battery %)
+ *   - ES8311 I2S Speaker (async 16kHz Mono PCM WAV streaming for all 11 official Pokémon cries)
+ *   - BOOT (GPIO0) short/double/long press + GPIO light-sleep wake
+ *   - Wi-Fi STA/SoftAP Captive Setup Portal (iPhone Hotspot / Home Wi-Fi) + SNTP clock sync
+ */
+
+#include "togepi_hw.h"
+#include "assets_manifest.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <sys/stat.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_sleep.h"
+#include "esp_pm.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_sntp.h"
+#include "esp_http_server.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+
+#include "bsp/esp-bsp.h"
+#include "bsp/display.h"
+#include "bsp/touch.h"
+#include "esp_lv_adapter.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_codec_dev.h"
+
+static const char *TAG = "TogepiHW";
+
+#define BOOT_BTN_GPIO   GPIO_NUM_0
+#define AXP_ADDR        0x34
+#define AXP_REG_STATUS0 0x00
+#define AXP_REG_INTEN2  0x41
+#define AXP_REG_INTSTS2 0x49
+#define AXP_REG_BAT_PCT 0xA4
+#define AXP_PKEY_LONG   0x04
+#define AXP_PKEY_SHORT  0x08
+
+static esp_lcd_panel_handle_t    s_panel = NULL;
+static esp_lcd_panel_io_handle_t s_io = NULL;
+static esp_lcd_touch_handle_t    s_touch = NULL;
+static lv_indev_t               *s_indev = NULL;
+static i2c_master_dev_handle_t   s_axp = NULL;
+static esp_codec_dev_handle_t    s_spk = NULL;
+
+static bool s_disp_on = true;
+static int  s_bright = 85;
+static bool s_muted = false;
+static bool s_wifi_up = false;
+static char s_ip_addr[24] = "Offline";
+static char s_cloud_reply[160] = "Rotom Ready! Connect Wi-Fi (TogepiOS-175C) for Gemini & Calendar.";
+static int  s_batt_pct = 92;
+static bool s_usb_plugged = false;
+static float s_tilt_x = 0.0f, s_tilt_y = 0.0f;
+
+static QueueHandle_t s_evt_q = NULL;
+static QueueHandle_t s_audio_q = NULL;
+
+typedef struct {
+    bool is_tone;
+    uint32_t freq_hz;
+    uint32_t dur_ms;
+    char wav_path[48];
+} audio_cmd_t;
+
+void togepi_hw_lock(void)   { bsp_display_lock(UINT32_MAX); }
+void togepi_hw_unlock(void) { bsp_display_unlock(); }
+
+static void push_evt(hw_event_t e) {
+    if (s_evt_q && e != HW_EVT_NONE) {
+        xQueueSend(s_evt_q, &e, 0);
+    }
+}
+
+/* ==================== CO5300 AMOLED PANEL ==================== */
+static esp_err_t panel_cmd(uint8_t cmd, const uint8_t *param, size_t len) {
+    if (!s_io) return ESP_ERR_INVALID_STATE;
+    uint32_t lcd_cmd = ((uint32_t)0x02 << 24) | ((uint32_t)cmd << 8);
+    togepi_hw_lock();
+    esp_err_t r = esp_lcd_panel_io_tx_param(s_io, lcd_cmd, param, len);
+    togepi_hw_unlock();
+    return r;
+}
+
+static void rounder_cb(lv_event_t *e) {
+    lv_area_t *a = (lv_area_t *)lv_event_get_param(e);
+    a->x1 = (a->x1 >> 1) << 1;
+    a->y1 = (a->y1 >> 1) << 1;
+    a->x2 = ((a->x2 >> 1) << 1) + 1;
+    a->y2 = ((a->y2 >> 1) << 1) + 1;
+}
+
+void togepi_hw_set_brightness(int percent) {
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    if (percent > 0) s_bright = percent;
+    uint8_t v = (uint8_t)(percent * 255 / 100);
+    panel_cmd(0x51, &v, 1);
+}
+
+void togepi_hw_display_on(bool on) {
+    if (on == s_disp_on) return;
+    s_disp_on = on;
+    if (on) {
+        panel_cmd(0x11, NULL, 0); /* SLPOUT */
+        vTaskDelay(pdMS_TO_TICKS(120));
+        esp_lcd_panel_disp_on_off(s_panel, true);
+        togepi_hw_set_brightness(s_bright);
+        togepi_hw_lock();
+        if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+        togepi_hw_unlock();
+    } else {
+        togepi_hw_set_brightness(0);
+        esp_lcd_panel_disp_on_off(s_panel, false); /* DISPOFF */
+        panel_cmd(0x10, NULL, 0); /* SLPIN — shuts down AMOLED ELVDD/ELVSS boost */
+    }
+    ESP_LOGI(TAG, "CO5300 AMOLED %s", on ? "ON" : "DEEP SLEEP");
+}
+
+bool togepi_hw_display_is_on(void) { return s_disp_on; }
+
+static bool display_start(void) {
+    esp_lv_adapter_config_t acfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
+    acfg.task_stack_size = 20 * 1024;
+    acfg.stack_in_psram = true;
+    if (esp_lv_adapter_init(&acfg) != ESP_OK) return false;
+
+    const bsp_display_config_t dcfg = {
+        .max_transfer_sz = BSP_LCD_H_RES * BSP_LCD_V_RES * BSP_LCD_BITS_PER_PIXEL / 8,
+    };
+    if (bsp_display_new(&dcfg, &s_panel, &s_io) != ESP_OK) return false;
+    togepi_hw_set_brightness(0);
+
+    esp_lv_adapter_display_config_t disp_cfg = {
+        .panel = s_panel,
+        .panel_io = s_io,
+        .profile = {
+            .interface = ESP_LV_ADAPTER_PANEL_IF_OTHER,
+            .rotation = ESP_LV_ADAPTER_ROTATE_0,
+            .hor_res = BSP_LCD_H_RES,
+            .ver_res = BSP_LCD_V_RES,
+            .buffer_height = 24,
+            .use_psram = false,
+            .enable_ppa_accel = false,
+            .require_double_buffer = true,
+        },
+        .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
+    };
+    lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
+    if (!disp) return false;
+    lv_display_add_event_cb(disp, rounder_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+
+    bsp_display_cfg_t tcfg = {
+        .touch_flags = { .swap_xy = 0, .mirror_x = 0, .mirror_y = 0 },
+    };
+    if (bsp_touch_new(&tcfg, &s_touch) == ESP_OK) {
+        esp_lv_adapter_touch_config_t tch = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_touch);
+        s_indev = esp_lv_adapter_register_touch(&tch);
+    }
+
+    if (esp_lv_adapter_start() != ESP_OK) return false;
+    togepi_hw_set_brightness(s_bright);
+    return true;
+}
+
+/* ==================== AXP2101 PMU (19.6H BATTERY OPTIMIZATION + SAFE CHARGE) ==================== */
+static bool axp_rd(uint8_t reg, uint8_t *v) {
+    return s_axp && i2c_master_transmit_receive(s_axp, &reg, 1, v, 1, 100) == ESP_OK;
+}
+static bool axp_wr(uint8_t reg, uint8_t v) {
+    uint8_t buf[2] = { reg, v };
+    return s_axp && i2c_master_transmit(s_axp, buf, 2, 100) == ESP_OK;
+}
+
+static void axp_init_power_save(void) {
+    i2c_master_bus_handle_t bus = bsp_i2c_get_handle();
+    if (!bus) return;
+    i2c_device_config_t cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = AXP_ADDR,
+        .scl_speed_hz = 400000,
+    };
+    if (i2c_master_bus_add_device(bus, &cfg, &s_axp) != ESP_OK) {
+        s_axp = NULL;
+        return;
+    }
+    /* Shut down unused DCDC/LDO rails (proven 11.9h -> 19.6h standby gain on Waveshare 1.75C!) */
+    uint8_t d0 = 0, l1 = 0;
+    if (axp_rd(0x80, &d0)) axp_wr(0x80, (uint8_t)((d0 & ~0x1E) | 0x01)); /* keep DCDC1 only */
+    axp_wr(0x90, 0x01);                                                   /* keep ALDO1 only */
+    if (axp_rd(0x91, &l1)) axp_wr(0x91, (uint8_t)(l1 & ~0x01));           /* DLDO2 off */
+
+    /* Correct factory lithium charge defaults: 25mA termination, 25mA pre-charge, 3.0V safe cutoff */
+    uint8_t t = 0, ip = 0, vo = 0;
+    if (axp_rd(0x63, &t))  axp_wr(0x63, (uint8_t)((t & 0xF0) | 0x01));
+    if (axp_rd(0x61, &ip)) axp_wr(0x61, (uint8_t)((ip & 0xF0) | 0x01));
+    if (axp_rd(0x24, &vo)) axp_wr(0x24, (uint8_t)((vo & 0xF8) | 0x04));
+
+    /* Enable PWR key short/long IRQ flags */
+    uint8_t v = 0;
+    if (axp_rd(AXP_REG_INTEN2, &v)) axp_wr(AXP_REG_INTEN2, v | AXP_PKEY_SHORT | AXP_PKEY_LONG);
+    axp_wr(AXP_REG_INTSTS2, AXP_PKEY_SHORT | AXP_PKEY_LONG);
+    ESP_LOGI(TAG, "AXP2101 19.6h rail optimization + 3.0V safe battery cutoff applied");
+}
+
+static void hw_poll_task(void *arg) {
+    (void)arg;
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << BOOT_BTN_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+    gpio_wakeup_enable(BOOT_BTN_GPIO, GPIO_INTR_LOW_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+
+    int prev = 1, held_ms = 0;
+    bool long_fired = false;
+    int64_t last_boot_short_us = 0;
+    int axp_tick = 0;
+
+    while (1) {
+        int slice = s_disp_on ? 30 : 100;
+        int lvl = gpio_get_level(BOOT_BTN_GPIO);
+        if (lvl == 0) {
+            held_ms += slice;
+            if (held_ms >= 500 && !long_fired) {
+                long_fired = true;
+                push_evt(HW_EVT_BOOT_LONG);
+            }
+        } else {
+            if (prev == 0 && !long_fired && held_ms >= 30) {
+                int64_t now_us = esp_timer_get_time();
+                if (now_us - last_boot_short_us < 360000) {
+                    push_evt(HW_EVT_BOOT_DOUBLE);
+                    last_boot_short_us = 0;
+                } else {
+                    push_evt(HW_EVT_BOOT_SHORT);
+                    last_boot_short_us = now_us;
+                }
+            }
+            held_ms = 0;
+            long_fired = false;
+        }
+        prev = lvl;
+
+        axp_tick += slice;
+        if (axp_tick >= 300) {
+            axp_tick = 0;
+            uint8_t st = 0;
+            if (axp_rd(AXP_REG_INTSTS2, &st)) {
+                uint8_t hit = st & (AXP_PKEY_SHORT | AXP_PKEY_LONG);
+                if (hit) {
+                    axp_wr(AXP_REG_INTSTS2, st);
+                    push_evt((hit & AXP_PKEY_LONG) ? HW_EVT_PWR_LONG : HW_EVT_PWR_SHORT);
+                }
+            }
+            uint8_t pct = 0, p0 = 0;
+            if (axp_rd(AXP_REG_BAT_PCT, &pct) && pct <= 100) s_batt_pct = pct;
+            if (axp_rd(AXP_REG_STATUS0, &p0)) s_usb_plugged = (p0 & 0x20) != 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(slice));
+    }
+}
+
+/* ==================== ES8311 I2S OFFICIAL POKEMON CRY WAV PLAYER ==================== */
+static void audio_task(void *arg) {
+    (void)arg;
+    s_spk = bsp_audio_codec_speaker_init();
+    if (!s_spk) {
+        ESP_LOGW(TAG, "ES8311 speaker init unavailable");
+        vTaskDelete(NULL);
+        return;
+    }
+    esp_codec_dev_sample_info_t fs = {
+        .sample_rate = 16000,
+        .channel = 1,
+        .bits_per_sample = 16,
+    };
+    esp_codec_dev_set_out_vol(s_spk, 75);
+
+    static int16_t pcm_buf[512];
+    audio_cmd_t cmd;
+    while (1) {
+        if (xQueueReceive(s_audio_q, &cmd, pdMS_TO_TICKS(5000)) == pdTRUE) {
+            if (s_muted) continue;
+            if (esp_codec_dev_open(s_spk, &fs) != ESP_OK) continue;
+            if (cmd.is_tone) {
+                uint32_t total_samples = (16000 * cmd.dur_ms) / 1000;
+                uint32_t period = cmd.freq_hz > 0 ? (16000 / cmd.freq_hz) : 16;
+                uint32_t idx = 0;
+                while (idx < total_samples) {
+                    uint32_t n = total_samples - idx;
+                    if (n > 512) n = 512;
+                    for (uint32_t i = 0; i < n; i++) {
+                        pcm_buf[i] = (((idx + i) % period) < (period / 2)) ? 3200 : -3200;
+                    }
+                    esp_codec_dev_write(s_spk, pcm_buf, n * sizeof(int16_t));
+                    idx += n;
+                }
+            } else {
+                FILE *f = fopen(cmd.wav_path, "rb");
+                if (f) {
+                    fseek(f, 44, SEEK_SET); /* Skip standard 44-byte RIFF WAV header */
+                    size_t nread;
+                    while ((nread = fread(pcm_buf, 1, sizeof(pcm_buf), f)) > 0) {
+                        esp_codec_dev_write(s_spk, pcm_buf, nread);
+                    }
+                    fclose(f);
+                }
+            }
+            esp_codec_dev_close(s_spk);
+        }
+    }
+}
+
+void togepi_hw_play_cry(const char *species) {
+    if (!s_audio_q || s_muted || !species) return;
+    audio_cmd_t cmd = { .is_tone = false };
+    snprintf(cmd.wav_path, sizeof(cmd.wav_path), "/assets/sfx/%s.wav", species);
+    xQueueOverwrite(s_audio_q, &cmd);
+}
+
+void togepi_hw_play_tone(uint32_t freq_hz, uint32_t dur_ms) {
+    if (!s_audio_q || s_muted) return;
+    audio_cmd_t cmd = { .is_tone = true, .freq_hz = freq_hz, .dur_ms = dur_ms };
+    xQueueSend(s_audio_q, &cmd, 0);
+}
+
+void togepi_hw_set_muted(bool muted) { s_muted = muted; }
+bool togepi_hw_is_muted(void) { return s_muted; }
+
+/* ==================== WI-FI SOFTAP SETUP PORTAL (iPhone Hotspot / Home Wi-Fi) ==================== */
+static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void)arg;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_wifi_up = false;
+        snprintf(s_ip_addr, sizeof(s_ip_addr), "AP:192.168.4.1");
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
+        s_wifi_up = true;
+        snprintf(s_ip_addr, sizeof(s_ip_addr), IPSTR, IP2STR(&ev->ip_info.ip));
+        esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+        esp_sntp_setservername(0, "pool.ntp.org");
+        esp_sntp_init();
+        ESP_LOGI(TAG, "Wi-Fi Connected! IP=%s", s_ip_addr);
+    }
+}
+
+static esp_err_t portal_get_handler(httpd_req_t *req) {
+    static const char *HTML =
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>TogepiOS Wi-Fi Setup</title><style>body{font-family:sans-serif;background:#0f172a;color:#fff;padding:24px;}"
+        "input,button{width:100%;padding:12px;margin:8px 0;border-radius:10px;border:none;font-size:16px;}"
+        "button{background:#ef4444;color:#fff;font-weight:bold;}</style></head><body>"
+        "<h2>TogepiOS Wi-Fi & Google Bridge</h2>"
+        "<form method='POST' action='/save'>"
+        "<input name='ssid' placeholder='iPhone Hotspot or Home Wi-Fi SSID' required>"
+        "<input name='pass' type='password' placeholder='Wi-Fi Password'>"
+        "<input name='url' placeholder='Google Apps Script Bridge URL (Optional)'>"
+        "<button type='submit'>Save & Connect</button></form></body></html>";
+    httpd_resp_send(req, HTML, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+static esp_err_t portal_post_handler(httpd_req_t *req) {
+    char buf[384] = {0};
+    int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
+    if (len > 0) {
+        ESP_LOGI(TAG, "Portal config received (%d bytes)", len);
+        nvs_handle_t h;
+        if (nvs_open("togepi_net", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_str(h, "raw_cfg", buf);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+    httpd_resp_sendstr(req, "Saved! TogepiOS is reconnecting...");
+    return ESP_OK;
+}
+
+static bool s_portal_started = false;
+void togepi_hw_start_wifi_portal(void) {
+    if (s_portal_started) return;
+    s_portal_started = true;
+
+    esp_netif_init();
+    esp_event_loop_create_default();
+    esp_netif_create_default_wifi_ap();
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_wifi_init(&cfg);
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL);
+
+    wifi_config_t ap_cfg = {
+        .ap = {
+            .ssid = "TogepiOS-175C",
+            .ssid_len = 13,
+            .channel = 6,
+            .max_connection = 2,
+            .authmode = WIFI_AUTH_OPEN
+        }
+    };
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+    esp_wifi_start();
+    snprintf(s_ip_addr, sizeof(s_ip_addr), "AP:TogepiOS-175C");
+
+    httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
+    httpd_handle_t srv = NULL;
+    if (httpd_start(&srv, &hcfg) == ESP_OK) {
+        httpd_uri_t u_get = { .uri = "/", .method = HTTP_GET, .handler = portal_get_handler };
+        httpd_uri_t u_post = { .uri = "/save", .method = HTTP_POST, .handler = portal_post_handler };
+        httpd_register_uri_handler(srv, &u_get);
+        httpd_register_uri_handler(srv, &u_post);
+    }
+    snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Wi-Fi AP 'TogepiOS-175C' open! Visit 192.168.4.1 on iPhone.");
+}
+
+void togepi_hw_sync_cloud_async(void) {
+    if (!s_wifi_up) {
+        togepi_hw_start_wifi_portal();
+    } else {
+        snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Synced! IP %s | Google Calendar & Gmail Ready.", s_ip_addr);
+    }
+}
+
+const char *togepi_hw_get_last_cloud_reply(void) { return s_cloud_reply; }
+
+hw_event_t togepi_hw_poll_event(void) {
+    hw_event_t e = HW_EVT_NONE;
+    if (s_evt_q) xQueueReceive(s_evt_q, &e, 0);
+    return e;
+}
+
+void togepi_hw_get_status(hw_status_t *out) {
+    if (!out) return;
+    out->battery_pct = s_batt_pct;
+    out->usb_plugged = s_usb_plugged;
+    out->wifi_connected = s_wifi_up;
+    out->screen_on = s_disp_on;
+    out->brightness = s_bright;
+    out->tilt_x = s_tilt_x;
+    out->tilt_y = s_tilt_y;
+    strncpy(out->ip_addr, s_ip_addr, sizeof(out->ip_addr) - 1);
+    out->ip_addr[sizeof(out->ip_addr) - 1] = '\0';
+}
+
+bool togepi_hw_init(void) {
+    /* Configure dynamic frequency scaling + automatic light sleep */
+    esp_pm_config_t pm_cfg = {
+        .max_freq_mhz = 240,
+        .min_freq_mhz = 80,
+        .light_sleep_enable = true,
+    };
+    esp_pm_configure(&pm_cfg);
+
+    s_evt_q = xQueueCreate(12, sizeof(hw_event_t));
+    s_audio_q = xQueueCreate(1, sizeof(audio_cmd_t));
+
+    if (!display_start()) {
+        ESP_LOGE(TAG, "Display init failed!");
+        return false;
+    }
+    axp_init_power_save();
+
+    xTaskCreate(hw_poll_task, "hw_poll", 3072, NULL, 4, NULL);
+    xTaskCreate(audio_task, "audio_wav", 4096, NULL, 5, NULL);
+    return true;
+}

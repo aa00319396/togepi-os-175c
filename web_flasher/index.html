@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TogepiOS 一鍵無腦安裝工具 — Waveshare ESP32-S3 1.75C</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif;
+      background: radial-gradient(circle at top, #7f1d1d 0%, #0f172a 45%, #020617 100%);
+      color: #f8fafc; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .card {
+      max-width: 460px; width: 100%; background: rgba(15, 23, 42, 0.88);
+      border: 2px solid rgba(239, 68, 68, 0.55); border-radius: 28px; padding: 28px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); text-align: center;
+    }
+    .badge {
+      display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px;
+      background: #dc2626; font-weight: 800; font-size: 13px; margin-bottom: 14px;
+    }
+    .lens {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #e0f2fe, #38bdf8 55%, #0369a1);
+      border: 2px solid #fff;
+    }
+    h1 { margin: 4px 0 8px; font-size: 22px; }
+    p { color: #cbd5e1; font-size: 14px; line-height: 1.7; margin: 0 0 18px; }
+    ol {
+      text-align: left; background: rgba(255,255,255,0.06); border-radius: 16px;
+      padding: 14px 18px 14px 34px; font-size: 13.5px; line-height: 1.85; color: #e2e8f0; margin-bottom: 22px;
+    }
+    esp-web-install-button button {
+      background: linear-gradient(135deg, #f59e0b, #ef4444); color: #fff; border: none;
+      padding: 14px 28px; border-radius: 999px; font-size: 16px; font-weight: 800;
+      cursor: pointer; box-shadow: 0 8px 24px rgba(239, 68, 68, 0.45);
+    }
+    .note { margin-top: 14px; font-size: 12px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge"><span class="lens"></span> Pokédex OS · 一鍵無腦安裝器</div>
+    <h1>波克比 × 洛托姆遊戲機燒錄</h1>
+    <p>適用硬體：Waveshare ESP32-S3-Touch-AMOLED-1.75C<br/>免裝程式、免寫程式碼，插上 Type-C 線按一下就完成！</p>
+    <ol>
+      <li>請使用電腦上的 <b>Chrome</b> 或 <b>Edge</b> 瀏覽器開啟本頁。</li>
+      <li>用「可傳輸資料」的 Type-C 線把波克比遊戲機插上電腦。</li>
+      <li>點擊下方按鈕，在跳出的清單中選取 <b>USB JTAG / Serial</b> 裝置。</li>
+      <li>等進度條跑到 100% 重開機後，用 iPhone 掃描螢幕 QR Code 連 Wi-Fi 即可開始養波克比！</li>
+    </ol>
+    <esp-web-install-button manifest="./manifest.json">
+      <button slot="activate">🔥 一鍵安裝 TogepiOS 到開發板</button>
+    </esp-web-install-button>
+    <div class="note">若電腦找不到裝置：按住機身側面 BOOT 鍵不放，再插上 Type-C 線後放開即可進入燒錄模式。</div>
+  </div>
+</body>
+</html>
