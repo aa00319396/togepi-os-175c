@@ -559,27 +559,71 @@ static void open_buddy_menu(void) {
     add_btn(ov, "Back",    173, 376, 120, 44, 0x334155, on_close_btn, NULL);
 }
 
-static void open_status_menu(void) {
-    lv_obj_t *ov = make_overlay_shell("Tamagotchi Dex");
-    char info[180];
-    snprintf(info, sizeof(info),
-        "Lv.%u | %.1fkg | Coins: %luG\n"
-        "Hunger:%u%%  Happy:%u%%\n"
-        "Clean:%u%%   Energy:%u%%\n"
-        "Disc:%u%%  Bond:%u/255  Fav:%s",
-        g.level, g.weight_dg / 10.0f, (unsigned long)g.coins,
-        g.hunger, g.happy, g.clean, g.energy,
-        g.discipline, g.friendship, g.fav_found ? "Sitrus" : "???");
-    lv_obj_t *lbl = lv_label_create(ov);
-    lv_label_set_text(lbl, info);
-    lv_obj_set_style_text_color(lbl, lv_color_hex(0xF8FAFC), 0);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 96);
+static void add_stat_bar(lv_obj_t *parent, const char *lbl, int val, uint32_t col_hex, int y) {
+    lv_obj_t *t = lv_label_create(parent);
+    lv_label_set_text(t, lbl);
+    lv_obj_set_style_text_color(t, lv_color_hex(0xE2E8F0), 0);
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
+    lv_obj_set_pos(t, 76, y - 2);
 
-    add_btn(ov, "Praise",  72, 246, 102, 54, 0x16A34A, cb_status, (void *)0);
-    add_btn(ov, "Evolve", 182, 246, 102, 54, 0xD97706, cb_status, (void *)1);
-    add_btn(ov, "Shop",   292, 246, 102, 54, 0x0284C7, cb_status, (void *)2);
+    lv_obj_t *bar = lv_bar_create(parent);
+    lv_obj_set_size(bar, 190, 12);
+    lv_obj_set_pos(bar, 148, y + 1);
+    lv_bar_set_range(bar, 0, 100);
+    lv_bar_set_value(bar, val, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(0x334155), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(col_hex), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(bar, 6, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar, 6, LV_PART_INDICATOR);
+
+    char pbuf[10];
+    snprintf(pbuf, sizeof(pbuf), "%d%%", val);
+    lv_obj_t *p = lv_label_create(parent);
+    lv_label_set_text(p, pbuf);
+    lv_obj_set_style_text_color(p, lv_color_hex(0xCBD5E1), 0);
+    lv_obj_set_style_text_font(p, &lv_font_montserrat_14, 0);
+    lv_obj_set_pos(p, 346, y - 2);
+}
+
+static void open_status_menu(void) {
+    lv_obj_t *ov = make_overlay_shell("Tamagotchi Status");
+
+    const char *cond_txt = "HAPPY & HEALTHY";
+    uint32_t cond_col = 0x16A34A;
+    if (g.status == 2)      { cond_txt = "SICK! USE POTION"; cond_col = 0xE11D48; }
+    else if (g.poops > 0)   { cond_txt = "CLEAN ROOM POOP!"; cond_col = 0xD97706; }
+    else if (g.status == 1 || g.clean < 35) { cond_txt = "DIRTY! NEED BATH"; cond_col = 0x0284C7; }
+    else if (g.hunger < 25) { cond_txt = "HUNGRY! FEED ME";  cond_col = 0xEA580C; }
+    else if (g.energy < 25) { cond_txt = "SLEEPY! EGG BED";  cond_col = 0x4F46E5; }
+
+    lv_obj_t *badge = lv_label_create(ov);
+    lv_label_set_text(badge, cond_txt);
+    lv_obj_set_style_bg_color(badge, lv_color_hex(cond_col), 0);
+    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(badge, 12, 0);
+    lv_obj_set_style_pad_hor(badge, 12, 0);
+    lv_obj_set_style_pad_ver(badge, 3, 0);
+    lv_obj_set_style_text_color(badge, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(badge, &lv_font_montserrat_14, 0);
+    lv_obj_align(badge, LV_ALIGN_TOP_MID, 0, 74);
+
+    add_stat_bar(ov, "Hunger", g.hunger, 0xFB923C, 112);
+    add_stat_bar(ov, "Happy",  g.happy,  0xF472B6, 138);
+    add_stat_bar(ov, "Clean",  g.clean,  0x38BDF8, 164);
+    add_stat_bar(ov, "Energy", g.energy, 0x4ADE80, 190);
+
+    char meta[96];
+    snprintf(meta, sizeof(meta), "Lv.%u | %.1fkg | Disc:%u%% | Bond:%u | Fav:%s",
+             g.level, g.weight_dg / 10.0f, g.discipline, g.friendship, g.fav_found ? "Sitrus" : "???");
+    lv_obj_t *ml = lv_label_create(ov);
+    lv_label_set_text(ml, meta);
+    lv_obj_set_style_text_color(ml, lv_color_hex(0xFEF08A), 0);
+    lv_obj_set_style_text_font(ml, &lv_font_montserrat_14, 0);
+    lv_obj_align(ml, LV_ALIGN_TOP_MID, 0, 218);
+
+    add_btn(ov, "Praise",  72, 254, 102, 50, 0x16A34A, cb_status, (void *)0);
+    add_btn(ov, "Evolve", 182, 254, 102, 50, 0xD97706, cb_status, (void *)1);
+    add_btn(ov, "Shop",   292, 254, 102, 50, 0x0284C7, cb_status, (void *)2);
     add_btn(ov, "Back",   173, 376, 120, 44, 0x334155, on_close_btn, NULL);
 }
 
@@ -856,6 +900,12 @@ static void draw_pet(int x, int y, int64_t t, bool in_bed, const tgfx_clip_t *cl
         uint8_t col = seq[((int)(s_pdist / 6.5f)) % 4];
         int bounce = (int)(fabsf(sinf(s_pdist * 0.44f)) * 4.2f);
         tgfx_blit_grounded("togepi_walk3", col, row, x, y, 52, s_pdir == 3, bounce, true, clip);
+    } else if (g.status == 2) {
+        tgfx_blit_grounded("togepi_mood", 1, 0, x, y, 52, false, 0, true, clip);
+    } else if (g.status == 1 || g.clean < 30) {
+        tgfx_blit_grounded("togepi_mood", 0, 1, x, y, 52, false, 0, true, clip);
+    } else if (g.hunger < 25) {
+        tgfx_blit_grounded("togepi_mood", 0, 0, x, y, 52, false, 0, true, clip);
     } else {
         int br = (int)(fmaxf(0.0f, sinf(t * 0.005f) * 1.5f));
         tgfx_blit_grounded("togepi_daily", 0, 0, x, y, 52, false, br, true, clip);
@@ -1199,7 +1249,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
     lv_obj_invalidate(s_canvas);
 }
 
-/* 1-Minute Tamagotchi Care Decay / Sleep Recovery Task */
+/* 15-Second Tamagotchi Care Decay / Sleep Recovery / Sickness & Care Call Task */
 static void care_task(void *arg) {
     (void)arg;
     while (1) {
@@ -1207,16 +1257,19 @@ static void care_task(void *arg) {
         if (s_in_bed || g.lights_off) {
             g.energy = (g.energy + 6 > 100) ? 100 : g.energy + 6;
         } else {
+            uint8_t heavy = (g.weight_dg > 24) ? 1 : 0;
             if (g.hunger > 8) g.hunger -= 1;
-            if (g.clean > 12) g.clean -= (1 + g.poops);
-            if (g.energy > 10) g.energy -= 1;
-            if (g.happy > 10 && (g.hunger < 30 || g.clean < 30)) g.happy -= 2;
+            if (g.clean > 12) g.clean = (g.clean > (uint8_t)(1 + g.poops)) ? (g.clean - 1 - g.poops) : 10;
+            if (g.energy > 10) g.energy = (g.energy > (uint8_t)(1 + heavy)) ? (g.energy - 1 - heavy) : 10;
+            if (g.happy > 10 && (g.hunger < 30 || g.clean < 30 || g.status > 0)) g.happy -= 2;
+
+            if (g.clean < 32 && g.status == 0) g.status = 1; /* dirty */
+            if ((g.hunger < 16 || g.clean < 18) && g.status < 2 && (rand() % 100) < 12) g.status = 2; /* sick */
             if (g.status == 1 && g.clean >= 80 && g.poops == 0) g.status = 0;
-            /* Care Call: Wake screen if hungry/dirty! */
-            if (!togepi_hw_display_is_on() && (g.hunger < 18 || g.clean < 20 || g.poops >= 2)) {
-                togepi_hw_display_on(true);
-                togepi_hw_play_cry(STAGE_CRIES[g.stage]);
-                s_last_act_ms = now_ms();
+
+            /* Care Call: Wake sleeping AMOLED screen with urgent alert card! */
+            if (!togepi_hw_display_is_on() && (g.status == 2 || g.hunger < 18 || g.clean < 20 || g.poops >= 2)) {
+                s_test_alert_at = now_ms() + 100;
             }
         }
     }
