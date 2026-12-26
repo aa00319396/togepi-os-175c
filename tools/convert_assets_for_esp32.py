@@ -71,7 +71,8 @@ CRY_ID_MAP = {
     "togepi": "175", "togetic": "176", "togekiss": "468",
     "marill": "183", "pikachu": "25",  "psyduck": "54",
     "staryu": "120", "eevee": "133",   "rotom": "479",
-    "snorlax": "143", "jigglypuff": "39"
+    "snorlax": "143", "jigglypuff": "39",
+    "sylveon": "700", "pichu": "172",  "starmie": "121", "azurill": "298"
 }
 
 def main():

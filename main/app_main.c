@@ -72,6 +72,11 @@ typedef struct {
     uint8_t  soothe_bell;
     uint16_t sleep_sec;     /* 45 / 15 / 0 */
     uint8_t  items[6];      /* 0:oran, 1:sitrus, 2:pokepuff, 3:potion, 4:shiny_stone, 5:rare_candy */
+    uint8_t  buddy_bond[5]; /* 0..100: marill, pikachu, eevee, psyduck, staryu */
+    uint8_t  eevee_sylveon; /* 0=Eevee, 1=Sylveon (+new Eevee!) */
+    uint8_t  eevee_everstone;
+    uint8_t  staryu_starmie;/* 0=Staryu, 1=Starmie */
+    uint8_t  staryu_everstone;
 } save_state_t;
 
 static save_state_t g = {
@@ -82,7 +87,10 @@ static save_state_t g = {
     .season = 3, .friend_idx = 0, .poops = 0, .status = 0,
     .fav_found = 0, .lights_off = 0, .everstone = 0, .soothe_bell = 0,
     .sleep_sec = 45,
-    .items = { 4, 2, 2, 2, 1, 1 }
+    .items = { 4, 2, 2, 2, 1, 1 },
+    .buddy_bond = { 65, 65, 65, 55, 65 },
+    .eevee_sylveon = 0, .eevee_everstone = 0,
+    .staryu_starmie = 0, .staryu_everstone = 0
 };
 
 static const char *FRIEND_IDS[5]  = { "marill", "pikachu", "eevee", "psyduck", "staryu" };
@@ -104,10 +112,19 @@ static int   s_pose = 0; /* 0=idle, 1=happy, 2=eat, 3=metro */
 
 static float s_fx = 278, s_fy = 338, s_ftx = 278, s_fty = 338, s_fdist = 0;
 static int   s_fdir = 2;
+static float s_cx = 324, s_cy = 348, s_ctx = 320, s_cty = 346, s_cdist = 0;
+static int   s_cdir = 2;
 
 static bool  s_ball_on = false;
 static float s_bx = 233, s_by = 320, s_bvx = 3, s_bvy = 2;
 static int64_t s_ball_until_ms = 0;
+
+/* Poké Ball Throw & Metronome Summon VFX */
+static int64_t s_pball_start_ms = 0;
+static float s_pball_sx = 198, s_pball_sy = 310, s_pball_tx = 294, s_pball_ty = 338;
+static int   s_summon_kind = 0; /* 0=none, 1=jigglypuff, 2=delibird, 3=magikarp */
+static int64_t s_summon_until_ms = 0;
+static bool  s_pball_popped = false;
 
 /* Poké Center visitors */
 static int   s_pc_vis[2] = { 0, 1 };
@@ -147,7 +164,7 @@ static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 static void state_save(void) {
     nvs_handle_t h;
     if (nvs_open("togepios", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "save_v1", &g, sizeof(g));
+        nvs_set_blob(h, "save_v2", &g, sizeof(g));
         nvs_commit(h);
         nvs_close(h);
     }
@@ -157,9 +174,58 @@ static void state_load(void) {
     size_t sz = sizeof(g);
     if (nvs_open("togepios", NVS_READONLY, &h) == ESP_OK) {
         save_state_t tmp;
-        if (nvs_get_blob(h, "save_v1", &tmp, &sz) == ESP_OK && sz == sizeof(g)) g = tmp;
+        if (nvs_get_blob(h, "save_v2", &tmp, &sz) == ESP_OK && sz == sizeof(g)) g = tmp;
         nvs_close(h);
     }
+}
+
+/* ================= BUDDY BOND, EVOLUTION & COMPANION HELPERS ================= */
+static const char *resolve_friend_key(int fid) {
+    if (fid == 2 && g.eevee_sylveon) return "sylveon";
+    if (fid == 4 && g.staryu_starmie) return "starmie";
+    return FRIEND_IDS[fid % 5];
+}
+static int resolve_friend_vh(int fid) {
+    if (fid == 2 && g.eevee_sylveon) return 108;
+    if (fid == 4 && g.staryu_starmie) return 114;
+    return FRIEND_VH[fid % 5];
+}
+static const char *get_companion_key(int fid) {
+    if (fid == 1 && g.buddy_bond[1] >= 80) return "pichu";
+    if (fid == 2 && g.eevee_sylveon) return "eevee"; /* Sylveon + new baby Eevee! */
+    if (fid == 0 && g.buddy_bond[0] >= 80) return "azurill";
+    return NULL;
+}
+static int get_companion_vh(const char *ckey) {
+    if (!ckey) return 0;
+    if (strcmp(ckey, "pichu") == 0) return 56;
+    if (strcmp(ckey, "eevee") == 0) return 62;
+    return 46; /* azurill 0.2m */
+}
+static void show_toast(const char *txt, int ms);
+static bool boost_buddy_bond(int fid, int delta) {
+    if (fid < 0 || fid >= 5) return false;
+    int prev = g.buddy_bond[fid];
+    int next = prev + delta;
+    if (next > 100) next = 100;
+    g.buddy_bond[fid] = (uint8_t)next;
+    bool unlocked = false;
+    if (fid == 1 && prev < 80 && next >= 80) {
+        togepi_hw_play_cry("pichu");
+        show_toast("Bond 80%! Pichu joined Pikachu!", 3600);
+        unlocked = true;
+    } else if (fid == 0 && prev < 80 && next >= 80) {
+        togepi_hw_play_cry("azurill");
+        show_toast("Bond 80%! Azurill joined Marill!", 3600);
+        unlocked = true;
+    } else if (fid == 4 && !g.staryu_starmie && next >= 80 && !g.staryu_everstone) {
+        g.staryu_starmie = 1;
+        togepi_hw_play_cry("starmie");
+        show_toast("Staryu evolved into Starmie!", 3600);
+        unlocked = true;
+    }
+    state_save();
+    return unlocked;
 }
 
 /* ================= UI HELPERS ================= */
@@ -333,12 +399,19 @@ static void cb_dock(lv_event_t *e) {
     } else if (id == 3) open_play_menu();
     else if (id == 4) {
         close_overlay(); s_pose = 3; s_pose_until_ms = now_ms() + 1800;
-        int roll = rand() % 4;
-        if (roll == 0) { g.coins += 60; show_toast("Metronome: PAY DAY! +60G!", 2800); }
-        else if (roll == 1) { g.hunger = (g.hunger + 25 > 100) ? 100 : g.hunger + 25; show_toast("Metronome: WISH! Hunger +25!", 2800); }
-        else if (roll == 2) { g.happy = (g.happy + 25 > 100) ? 100 : g.happy + 25; show_toast("Metronome: SING! Happy +25!", 2800); }
-        else { g.status = 1; g.clean = 22; show_toast("Metronome: EXPLOSION! Need bath!", 2800); }
-        togepi_hw_play_cry(STAGE_CRIES[g.stage]);
+        int roll = rand() % 5;
+        if (roll == 0) { g.coins += 60; togepi_hw_play_cry(STAGE_CRIES[g.stage]); show_toast("Metronome: PAY DAY! +60G!", 2800); }
+        else if (roll == 1) { g.hunger = (g.hunger + 25 > 100) ? 100 : g.hunger + 25; togepi_hw_play_cry(STAGE_CRIES[g.stage]); show_toast("Metronome: WISH! Hunger +25!", 2800); }
+        else if (roll == 2 || roll == 3) {
+            s_pball_start_ms = now_ms(); s_pball_popped = false;
+            s_pball_sx = s_px; s_pball_sy = s_py - 26; s_pball_tx = 294; s_pball_ty = 338;
+            s_summon_kind = (roll == 2) ? 1 : 2; /* 1=Jigglypuff, 2=Delibird */
+            s_summon_until_ms = 0;
+            togepi_hw_play_tone(640, 80);
+            if (roll == 2) { g.happy = (g.happy + 25 > 100) ? 100 : g.happy + 25; show_toast("Metronome: PokeBall -> Jigglypuff!", 3200); }
+            else { g.coins += 50; show_toast("Metronome: PokeBall -> Delibird +50G!", 3200); }
+        }
+        else { g.status = 1; g.clean = 22; togepi_hw_play_tone(180, 120); show_toast("Metronome: EXPLOSION! Need bath!", 2800); }
         state_save();
     } else if (id == 5) open_status_menu();
 }
@@ -549,14 +622,89 @@ static void open_visit_menu(void) {
     add_btn(ov, "Go Home",        153, 376, 160, 44, 0xDC2626, on_close_btn, NULL);
 }
 
+static void open_buddy_bond_menu(void);
+
+static void cb_bond_act(lv_event_t *e) {
+    int code = (int)(intptr_t)lv_event_get_user_data(e);
+    if (code == 10) { /* Gift Eevee -> Sylveon + new Eevee */
+        if (g.eevee_everstone) {
+            togepi_hw_play_cry("eevee");
+            show_toast("Eevee holds Everstone!", 2600);
+            return;
+        }
+        g.eevee_sylveon = !g.eevee_sylveon;
+        g.buddy_bond[2] = 100;
+        g.friend_idx = 2;
+        s_loc = LOC_HOME_EEVEE;
+        state_save(); close_overlay();
+        togepi_hw_play_cry(g.eevee_sylveon ? "sylveon" : "eevee");
+        show_toast(g.eevee_sylveon ? "Sylveon + new Eevee joined!" : "Switched back to Eevee!", 3400);
+        return;
+    }
+    if (code == 11) { /* Eevee Everstone toggle */
+        g.eevee_everstone = !g.eevee_everstone; state_save();
+        togepi_hw_play_tone(780, 40);
+        open_buddy_bond_menu();
+        show_toast(g.eevee_everstone ? "Gave Eevee Everstone!" : "Removed Eevee Everstone", 2400);
+        return;
+    }
+    if (code == 12) { /* Gift Pikachu (+20 -> Pichu) */
+        if (boost_buddy_bond(1, 20)) { s_loc = LOC_HOME_PIKACHU; g.friend_idx = 1; close_overlay(); }
+        else { togepi_hw_play_cry("pikachu"); open_buddy_bond_menu(); }
+        return;
+    }
+    if (code == 13) { /* Gift Staryu (+20 -> Starmie) or toggle */
+        if (g.staryu_starmie) {
+            g.staryu_starmie = 0; state_save(); togepi_hw_play_cry("staryu"); open_buddy_bond_menu();
+            show_toast("Switched back to Staryu!", 2400);
+        } else if (g.staryu_everstone) {
+            togepi_hw_play_cry("staryu"); show_toast("Staryu holds Everstone!", 2400);
+        } else if (boost_buddy_bond(4, 20)) {
+            s_loc = LOC_HOME_CERULEAN; close_overlay();
+        } else {
+            togepi_hw_play_cry("staryu"); open_buddy_bond_menu();
+        }
+        return;
+    }
+    if (code == 14) { /* Staryu Everstone toggle */
+        g.staryu_everstone = !g.staryu_everstone; state_save();
+        togepi_hw_play_tone(780, 40);
+        open_buddy_bond_menu();
+        return;
+    }
+    if (code == 15) { /* Gift Marill (+20 -> Azurill) */
+        if (boost_buddy_bond(0, 20)) { s_loc = LOC_HOME_MARILL; g.friend_idx = 0; close_overlay(); }
+        else { togepi_hw_play_cry("marill"); open_buddy_bond_menu(); }
+        return;
+    }
+    if (code == 99) open_buddy_bond_menu();
+}
+
+static void open_buddy_bond_menu(void) {
+    lv_obj_t *ov = make_overlay_shell("Buddy Gifts & Evolve");
+    char b1[32], b2[32], b3[32], b4[32];
+    snprintf(b1, sizeof(b1), g.eevee_sylveon ? "Sylveon->Eevee" : "Eevee->Sylveon");
+    snprintf(b2, sizeof(b2), "Pikachu %d%% +Pichu", g.buddy_bond[1]);
+    snprintf(b3, sizeof(b3), g.staryu_starmie ? "Starmie->Staryu" : "Staryu %d%%->MIE", g.buddy_bond[4]);
+    snprintf(b4, sizeof(b4), "Marill %d%% +Azuril", g.buddy_bond[0]);
+    add_btn(ov, b1,  56, 108, 198, 52, 0xDB2777, cb_bond_act, (void *)10);
+    add_btn(ov, g.eevee_everstone ? "Ever:ON" : "Everstone", 262, 108, 148, 52, g.eevee_everstone ? 0xD97706 : 0x475569, cb_bond_act, (void *)11);
+    add_btn(ov, b2,  74, 170, 318, 50, 0xCA8A04, cb_bond_act, (void *)12);
+    add_btn(ov, b3,  56, 230, 198, 52, 0x7C3AED, cb_bond_act, (void *)13);
+    add_btn(ov, g.staryu_everstone ? "Ever:ON" : "Everstone", 262, 230, 148, 52, g.staryu_everstone ? 0xD97706 : 0x475569, cb_bond_act, (void *)14);
+    add_btn(ov, b4,  74, 292, 318, 50, 0x0891B2, cb_bond_act, (void *)15);
+    add_btn(ov, "Back", 173, 368, 120, 44, 0x334155, on_close_btn, NULL);
+}
+
 static void open_buddy_menu(void) {
     lv_obj_t *ov = make_overlay_shell("Invite Buddy");
-    add_btn(ov, "Marill",   78, 130, 145, 56, 0x0284C7, cb_buddy, (void *)0);
-    add_btn(ov, "Pikachu", 243, 130, 145, 56, 0xCA8A04, cb_buddy, (void *)1);
-    add_btn(ov, "Eevee",    78, 200, 145, 56, 0xB45309, cb_buddy, (void *)2);
-    add_btn(ov, "Psyduck", 243, 200, 145, 56, 0xEAB308, cb_buddy, (void *)3);
-    add_btn(ov, "Staryu",  153, 270, 160, 54, 0x0E7490, cb_buddy, (void *)4);
-    add_btn(ov, "Back",    173, 376, 120, 44, 0x334155, on_close_btn, NULL);
+    add_btn(ov, g.buddy_bond[0] >= 80 ? "Marill+Azu" : "Marill",    74, 108, 152, 52, 0x0284C7, cb_buddy, (void *)0);
+    add_btn(ov, g.buddy_bond[1] >= 80 ? "Pika+Pichu" : "Pikachu",  240, 108, 152, 52, 0xCA8A04, cb_buddy, (void *)1);
+    add_btn(ov, g.eevee_sylveon ? "Sylveon+EE" : "Eevee",           74, 172, 152, 52, 0xDB2777, cb_buddy, (void *)2);
+    add_btn(ov, "Psyduck",                                         240, 172, 152, 52, 0xEAB308, cb_buddy, (void *)3);
+    add_btn(ov, g.staryu_starmie ? "Starmie" : "Staryu",            74, 236, 152, 52, 0x7C3AED, cb_buddy, (void *)4);
+    add_btn(ov, "Gift & Evo",                                      240, 236, 152, 52, 0xEC4899, cb_bond_act, (void *)99);
+    add_btn(ov, "Back",                                            173, 368, 120, 44, 0x334155, on_close_btn, NULL);
 }
 
 static void add_stat_bar(lv_obj_t *parent, const char *lbl, int val, uint32_t col_hex, int y) {
@@ -812,10 +960,24 @@ static void on_canvas_touch(lv_event_t *e) {
         return;
     }
 
-    /* Cerulean Gym Misty tap */
+    /* Cerulean Gym Misty & swimming Staryu/Starmie tap */
     if (s_loc == LOC_HOME_CERULEAN && hypotf(pt.x - 108, pt.y - 265) < 62) {
         talk_to_misty();
         return;
+    }
+    if (s_loc == LOC_HOME_CERULEAN) {
+        int64_t t = now_ms();
+        int sx = 246 + (int)(sinf(t * 0.0013f) * 50.0f);
+        int sy = 200 + (int)(cosf(t * 0.0021f) * 5.0f);
+        if (hypotf(pt.x - sx, pt.y - sy) < 46) {
+            togepi_hw_play_cry(resolve_friend_key(4));
+            if (!boost_buddy_bond(4, 15)) {
+                char msg[48];
+                snprintf(msg, sizeof(msg), g.staryu_starmie ? "Starmie gem sparkles!" : "Staryu splash! Bond %d%%", g.buddy_bond[4]);
+                show_toast(msg, 2400);
+            }
+            return;
+        }
     }
 
     /* Room Poop tap-to-sweep */
@@ -862,6 +1024,24 @@ static void on_canvas_touch(lv_event_t *e) {
         g.happy = (g.happy + 5 > 100) ? 100 : g.happy + 5;
         g.friendship = (g.friendship + 4 > 255) ? 255 : g.friendship + 4;
         state_save(); return;
+    }
+
+    /* Baby companion & Friend tap (+15 bond!) */
+    int cur_fid = (s_loc == LOC_HOME_MARILL) ? 0 : (s_loc == LOC_HOME_PIKACHU) ? 1 : (s_loc == LOC_HOME_EEVEE) ? 2 : (s_loc == LOC_HOME_CERULEAN) ? 3 : g.friend_idx;
+    const char *ckey = get_companion_key(cur_fid);
+    if (ckey && hypotf(pt.x - s_cx, pt.y - (s_cy - 26)) < 40) {
+        togepi_hw_play_cry(ckey); g.coins += 10; state_save();
+        char msg[40]; snprintf(msg, sizeof(msg), "%s hops happily! +10G", ckey);
+        show_toast(msg, 2200); return;
+    }
+    if (hypotf(pt.x - s_fx, pt.y - (s_fy - 40)) < 50) {
+        const char *rkey = resolve_friend_key(cur_fid);
+        togepi_hw_play_cry(rkey); g.coins += 12;
+        if (!boost_buddy_bond(cur_fid, 15)) {
+            char msg[48]; snprintf(msg, sizeof(msg), "%s loves you! Bond %d%%", rkey, g.buddy_bond[cur_fid]);
+            show_toast(msg, 2400);
+        }
+        return;
     }
 
     /* Tap walkable floor in ANY scene to walk Togepi there! */
@@ -913,20 +1093,34 @@ static void draw_pet(int x, int y, int64_t t, bool in_bed, const tgfx_clip_t *cl
 }
 
 static void draw_friend(int fid, int x, int y, int64_t t) {
-    int h = FRIEND_VH[fid];
-    if (fid == 4) {
+    const char *rkey = resolve_friend_key(fid);
+    int h = resolve_friend_vh(fid);
+    if (strcmp(rkey, "staryu") == 0) {
         int f = (int)((t / 200) % 4);
         tgfx_blit_grounded("staryu_move", f % 2, f / 2, x, y, h, false, 4, true, NULL);
         return;
     }
     char wkey[32];
-    snprintf(wkey, sizeof(wkey), "%s_walk3", FRIEND_IDS[fid]);
+    snprintf(wkey, sizeof(wkey), "%s_walk3", rkey);
     bool moving = hypotf(s_ftx - s_fx, s_fty - s_fy) >= 6.0f;
     static const uint8_t seq[4] = { 0, 1, 2, 1 };
     uint8_t row = (s_fdir == 0) ? 0 : (s_fdir == 1) ? 1 : 2;
     uint8_t col = moving ? seq[((int)(s_fdist / 6.5f)) % 4] : 1;
-    int bounce = moving ? (int)(fabsf(sinf(s_fdist * 0.44f)) * 3.5f) : 0;
+    int bounce = moving ? (int)(fabsf(sinf(s_fdist * 0.44f)) * 3.5f) : (strcmp(rkey, "starmie") == 0 ? 4 : 0);
     tgfx_blit_grounded(wkey, col, row, x, y, h, s_fdir == 3, bounce, true, NULL);
+}
+
+static void draw_companion(const char *ckey, int x, int y) {
+    if (!ckey) return;
+    int h = get_companion_vh(ckey);
+    char wkey[32];
+    snprintf(wkey, sizeof(wkey), "%s_walk3", ckey);
+    bool moving = hypotf(s_ctx - s_cx, s_cty - s_cy) >= 5.0f;
+    static const uint8_t seq[4] = { 0, 1, 2, 1 };
+    uint8_t row = (s_cdir == 0) ? 0 : (s_cdir == 1) ? 1 : 2;
+    uint8_t col = moving ? seq[((int)(s_cdist / 6.5f)) % 4] : 1;
+    int bounce = moving ? (int)(fabsf(sinf(s_cdist * 0.44f)) * 3.5f) : 0;
+    tgfx_blit_grounded(wkey, col, row, x, y, h, s_cdir == 3, bounce, true, NULL);
 }
 
 static void frame_tick_cb(lv_timer_t *timer) {
@@ -1170,6 +1364,18 @@ static void frame_tick_cb(lv_timer_t *timer) {
             } else if ((rand() % 100) < 2) {
                 s_ftx = 154 + (rand() % 162); s_fty = 278 + (rand() % 104); clamp_floor(&s_ftx, &s_fty);
             }
+            /* Baby companion walk (Pichu / new Eevee / Azurill) */
+            float cd = hypotf(s_cx - s_fx, s_cy - s_fy);
+            if (cd > 68.0f || (hypotf(s_ctx - s_cx, s_cty - s_cy) < 6.0f && (rand() % 100) < 3)) {
+                s_ctx = s_fx + ((s_cx >= s_fx) ? 42.0f : -42.0f);
+                s_cty = s_fy + (float)((rand() % 24) - 12);
+                clamp_floor(&s_ctx, &s_cty);
+            }
+            float cdx = s_ctx - s_cx, cdy = s_cty - s_cy, cdist = hypotf(cdx, cdy);
+            if (cdist >= 5.0f) {
+                s_cx += (cdx / cdist) * 1.45f; s_cy += (cdy / cdist) * 1.45f; s_cdist += 1.45f;
+                s_cdir = (fabsf(cdy) > fabsf(cdx)) ? ((cdy < 0) ? 1 : 0) : ((cdx < 0) ? 2 : 3);
+            }
         }
     }
 
@@ -1188,7 +1394,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
         for (int i = 0; i < s_pc_cnt; i++) {
             int fid = s_pc_vis[i];
             int vx = (i == 0) ? 126 : 340;
-            tgfx_blit_grounded(FRIEND_IDS[fid], 0, 0, vx, 266, (FRIEND_VH[fid] * 9) / 10, i == 0, (int)(fabsf(sinf(t * 0.004f + i)) * 2), true, NULL);
+            tgfx_blit_grounded(resolve_friend_key(fid), 0, 0, vx, 266, (resolve_friend_vh(fid) * 9) / 10, i == 0, (int)(fabsf(sinf(t * 0.004f + i)) * 2), true, NULL);
         }
         draw_pet(233, 272, t, false, NULL);
     } else if (s_bath) {
@@ -1220,9 +1426,14 @@ static void frame_tick_cb(lv_timer_t *timer) {
         } else if (s_loc == LOC_HOME_CERULEAN) {
             int sx = 246 + (int)(sinf(t * 0.0013f) * 50.0f);
             int sy = 216 + (int)(cosf(t * 0.0021f) * 5.0f);
-            tgfx_clip_t pool_clip = { 124, 158, 342, sy };
-            int f = (int)((t / 150) % 4);
-            tgfx_blit_grounded("staryu_move", f % 2, f / 2, sx, sy + 14, 68, false, 0, false, &pool_clip);
+            tgfx_clip_t pool_clip = { 124, 150, 342, sy };
+            if (g.staryu_starmie) {
+                int col = (int)((t / 260) % 3);
+                tgfx_blit_grounded("starmie_walk3", col, 0, sx, sy + 18, 82, false, 0, false, &pool_clip);
+            } else {
+                int f = (int)((t / 150) % 4);
+                tgfx_blit_grounded("staryu_move", f % 2, f / 2, sx, sy + 14, 68, false, 0, false, &pool_clip);
+            }
             tgfx_draw_ellipse_outline(sx, sy, 22, 5, tgfx_rgb565(224, 242, 254));
             tgfx_blit_grounded("misty_joy", 0, 1, 108, 336, 148, false, 0, true, NULL);
             tgfx_blit_grounded("fx_toys", 1, 0, 108, 178 + (int)(sinf(t * 0.005f) * 3), 16, false, 0, false, NULL);
@@ -1231,12 +1442,41 @@ static void frame_tick_cb(lv_timer_t *timer) {
         if (s_ball_on) tgfx_blit_grounded("fx_toys", 0, 0, (int)s_bx, (int)s_by, 20, false, 0, true, NULL);
 
         int fid = (s_loc == LOC_HOME_MARILL) ? 0 : (s_loc == LOC_HOME_PIKACHU) ? 1 : (s_loc == LOC_HOME_EEVEE) ? 2 : (s_loc == LOC_HOME_CERULEAN) ? 3 : g.friend_idx;
+        const char *ckey = get_companion_key(fid);
         if (s_py < s_fy) {
             if (!s_in_bed) draw_pet((int)s_px, (int)s_py, t, false, NULL);
             draw_friend(fid, (int)s_fx, (int)s_fy, t);
         } else {
             draw_friend(fid, (int)s_fx, (int)s_fy, t);
             if (!s_in_bed) draw_pet((int)s_px, (int)s_py, t, false, NULL);
+        }
+        if (ckey) draw_companion(ckey, (int)s_cx, (int)s_cy);
+
+        /* Poké Ball Throw Arc & Summoned Pokémon VFX */
+        if (s_pball_start_ms > 0) {
+            int64_t dt = t - s_pball_start_ms;
+            if (dt < 460) {
+                float u = dt / 460.0f;
+                int bx = (int)(s_pball_sx + (s_pball_tx - s_pball_sx) * u);
+                int arc = (int)(sinf(u * 3.14159f) * 86.0f);
+                int by = (int)(s_pball_sy + (s_pball_ty - s_pball_sy) * u) - arc;
+                tgfx_blit_grounded("fx_toys", 0, 0, bx, by + 12, 24, false, 0, false, NULL);
+            } else if (dt < 880) {
+                if (!s_pball_popped) {
+                    s_pball_popped = true;
+                    s_summon_until_ms = t + 6500;
+                    togepi_hw_play_tone(1320, 90);
+                    if (s_summon_kind == 1) togepi_hw_play_cry("jigglypuff");
+                }
+                int r = 14 + (int)(((dt - 460) / 420.0f) * 44.0f);
+                tgfx_draw_ellipse_outline((int)s_pball_tx, (int)s_pball_ty, r, r / 3, tgfx_rgb565(254, 202, 202));
+            } else {
+                s_pball_start_ms = 0;
+            }
+        }
+        if (s_summon_until_ms > 0 && t < s_summon_until_ms) {
+            if (s_summon_kind == 1) tgfx_blit_grounded("events", 1, 0, 294, 338, 72, false, (int)(fabsf(sinf(t * 0.006f)) * 5), true, NULL);
+            else if (s_summon_kind == 2) tgfx_blit_grounded("specials", 1, 0, 294, 334, 104, false, 0, true, NULL);
         }
     }
 
