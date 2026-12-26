@@ -711,7 +711,7 @@ static void imu_init_and_poll_task(void *arg) {
     bool was_flat = false;
     while (1) {
         float x = 0, y = 0, z = 1000.0f;
-        if (qmi8658_read_accel_mg(&s_imu, &x, &y, &z) == ESP_OK) {
+        if (qmi8658_read_accel(&s_imu, &x, &y, &z) == ESP_OK) {
             s_ax_mg = x; s_ay_mg = y; s_az_mg = z;
             s_tilt_x = fmaxf(-1.0f, fminf(1.0f, x / 700.0f));
             s_tilt_y = fmaxf(-1.0f, fminf(1.0f, y / 700.0f));
