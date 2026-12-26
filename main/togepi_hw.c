@@ -679,6 +679,9 @@ void togepi_hw_get_status(hw_status_t *out) {
     out->ip_addr[sizeof(out->ip_addr) - 1] = '\0';
 }
 
+#ifdef M_PI
+#undef M_PI
+#endif
 #include "qmi8658.h"
 #include "mbedtls/md.h"
 

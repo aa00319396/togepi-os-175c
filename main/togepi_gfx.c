@@ -1,6 +1,6 @@
 /**
  * TogepiOS High-Speed PSRAM Pixel-Art Compositor (466x466 RGB565)
- * Directly decodes our 48 pre-converted LVGL v9 .bin files (/assets/img/*.bin)
+ * Directly decodes our 56 pre-converted LVGL v9 .bin files under /assets/img/
  * with exact ground-anchor scaling, baked shadows, front-rim occlusion, and RGB565A8 alpha blending!
  */
 
