@@ -433,6 +433,32 @@ static void cb_shop(lv_event_t *e) {
     open_shop_menu();
 }
 
+static int64_t s_test_alert_at = 0;
+
+static void togepi_wake_with_alert(const char *sender, const char *body) {
+    s_last_act_ms = now_ms();
+    togepi_hw_display_on(true);
+    togepi_hw_play_cry("rotom");
+    s_mode = MODE_PET;
+    lv_obj_t *ov = make_overlay_shell("NEW MESSAGE!");
+    lv_obj_t *s_lbl = lv_label_create(ov);
+    lv_label_set_text(s_lbl, sender);
+    lv_obj_set_style_text_color(s_lbl, lv_color_hex(0x4ADE80), 0);
+    lv_obj_set_style_text_font(s_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_align(s_lbl, LV_ALIGN_TOP_MID, 0, 118);
+
+    lv_obj_t *b_lbl = lv_label_create(ov);
+    lv_label_set_long_mode(b_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(b_lbl, 310);
+    lv_label_set_text(b_lbl, body);
+    lv_obj_set_style_text_color(b_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(b_lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_align(b_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(b_lbl, LV_ALIGN_CENTER, 0, 6);
+
+    add_btn(ov, "Got it!", 153, 356, 160, 48, 0xDC2626, on_close_btn, NULL);
+}
+
 static void cb_launcher(lv_event_t *e) {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
     togepi_hw_play_tone(780, 40);
@@ -456,8 +482,10 @@ static void cb_launcher(lv_event_t *e) {
         close_overlay(); s_mode = MODE_FLASHLIGHT;
     } else if (id == 4) { /* Watch AOD */
         close_overlay(); s_mode = MODE_WATCH;
-    } else if (id == 5) { /* Sleep Now */
-        close_overlay(); togepi_hw_display_on(false);
+    } else if (id == 5) { /* Sleep + Wake-on-Message Test */
+        close_overlay();
+        togepi_hw_display_on(false);
+        s_test_alert_at = now_ms() + 4000;
     } else if (id == 6) { /* Mute Toggle */
         togepi_hw_set_muted(!togepi_hw_is_muted());
         close_overlay(); show_toast(togepi_hw_is_muted() ? "Audio: MUTED" : "Audio: ON", 2000);
@@ -574,7 +602,7 @@ static void open_launcher(void) {
     add_btn(ov, "Season",     78, 172, 145, 50, 0x16A34A, cb_launcher, (void *)2);
     add_btn(ov, "HM05 Flash",243, 172, 145, 50, 0xCA8A04, cb_launcher, (void *)3);
     add_btn(ov, "Watch AOD",  78, 234, 145, 50, 0x475569, cb_launcher, (void *)4);
-    add_btn(ov, "Sleep Off", 243, 234, 145, 50, 0x1E293B, cb_launcher, (void *)5);
+    add_btn(ov, "Sleep+Alert",243, 234, 145, 50, 0x1E293B, cb_launcher, (void *)5);
     add_btn(ov, "Audio",      78, 296, 145, 50, 0x7C3AED, cb_launcher, (void *)6);
     add_btn(ov, "Wi-Fi AP",  243, 296, 145, 50, 0x0891B2, cb_launcher, (void *)7);
     add_btn(ov, "Close",     173, 378, 120, 42, 0x334155, on_close_btn, NULL);
@@ -798,6 +826,13 @@ static void frame_tick_cb(lv_timer_t *timer) {
             else if (s_mode != MODE_PET) s_mode = MODE_PET;
             else s_mode = MODE_WATCH;
         }
+    }
+
+    /* Auto-wake on new message / Care Call alert even while AMOLED is in deep sleep! */
+    if (s_test_alert_at > 0 && t >= s_test_alert_at) {
+        s_test_alert_at = 0;
+        togepi_wake_with_alert("iPhone / Gmail Alert", "New message arrived! Screen woke automatically from sleep!");
+        return;
     }
 
     /* Auto-sleep when idle on battery */
