@@ -246,6 +246,7 @@ static void open_buddy_menu(void);
 static void open_status_menu(void);
 static void open_shop_menu(void);
 static void open_launcher(void);
+static void open_pro_tools_menu(void);
 
 static void clamp_floor(float *x, float *y) {
     if (s_loc == LOC_HOME_CERULEAN) {
@@ -486,9 +487,8 @@ static void cb_launcher(lv_event_t *e) {
         close_overlay();
         togepi_hw_display_on(false);
         s_test_alert_at = now_ms() + 4000;
-    } else if (id == 6) { /* Mute Toggle */
-        togepi_hw_set_muted(!togepi_hw_is_muted());
-        close_overlay(); show_toast(togepi_hw_is_muted() ? "Audio: MUTED" : "Audio: ON", 2000);
+    } else if (id == 6) { /* 1.75C Hardware Pro Tools */
+        open_pro_tools_menu();
     } else if (id == 7) { /* Wi-Fi Portal */
         togepi_hw_start_wifi_portal();
         close_overlay(); show_toast("AP: TogepiOS-175C (192.168.4.1)", 3800);
@@ -595,6 +595,82 @@ static void open_shop_menu(void) {
     add_btn(ov, "Back",       173, 376, 120, 44, 0x334155, on_close_btn, NULL);
 }
 
+static void open_pro_tools_menu(void);
+
+static void cb_pro_tool(lv_event_t *e) {
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    togepi_hw_play_tone(780, 35);
+    if (id == 0) { /* QMI8658 Bubble Level */
+        float ax = 0, ay = 0, az = 1000;
+        togepi_hw_get_accel_mg(&ax, &ay, &az);
+        float pitch = atan2f(ax, sqrtf(ay * ay + az * az)) * 57.2958f;
+        float roll  = atan2f(ay, sqrtf(ax * ax + az * az)) * 57.2958f;
+        lv_obj_t *ov = make_overlay_shell("QMI8658 Leveler");
+        char txt[96];
+        snprintf(txt, sizeof(txt), "Pitch: %+.1f deg\nRoll:  %+.1f deg\n%s",
+                 pitch, roll, (fabsf(pitch) < 2.5f && fabsf(roll) < 2.5f) ? "PERFECT LEVEL!" : "Tilt to align");
+        lv_obj_t *l = lv_label_create(ov);
+        lv_label_set_text(l, txt);
+        lv_obj_set_style_text_color(l, lv_color_hex(0x4ADE80), 0);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, -10);
+        add_btn(ov, "Refresh", 108, 300, 120, 44, 0x0284C7, cb_pro_tool, (void *)0);
+        add_btn(ov, "Back",    238, 300, 120, 44, 0x334155, on_close_btn, NULL);
+    } else if (id == 1) { /* ES7210 Noise dB Meter */
+        float db = togepi_hw_sample_db();
+        lv_obj_t *ov = make_overlay_shell("ES7210 dB Meter");
+        char txt[80];
+        snprintf(txt, sizeof(txt), "%.1f dB\n%s", db, db < 50 ? "Quiet Room" : db < 72 ? "Normal" : "Loud Environment!");
+        lv_obj_t *l = lv_label_create(ov);
+        lv_label_set_text(l, txt);
+        lv_obj_set_style_text_color(l, lv_color_hex(db < 72 ? 0x38BDF8 : 0xF87171), 0);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, -12);
+        add_btn(ov, "Measure", 108, 300, 120, 44, 0x16A34A, cb_pro_tool, (void *)1);
+        add_btn(ov, "Back",    238, 300, 120, 44, 0x334155, on_close_btn, NULL);
+    } else if (id == 2) { /* ES7210 4s Voice Memo Record */
+        close_overlay();
+        show_toast("Recording 4s Voice Memo...", 4200);
+        togepi_hw_record_voice_memo(4);
+        togepi_hw_play_tone(1046, 70);
+        show_toast("Saved /assets/memo.wav!", 2600);
+    } else if (id == 3) { /* ES8311 Play Voice Memo */
+        close_overlay();
+        togepi_hw_play_voice_memo();
+        show_toast("Playing Voice Memo...", 2800);
+    } else if (id == 4) { /* Offline 6-Digit TOTP 2FA */
+        uint32_t left = 30;
+        uint32_t code = togepi_hw_compute_totp(&left);
+        lv_obj_t *ov = make_overlay_shell("Offline 2FA Key");
+        char txt[72];
+        snprintf(txt, sizeof(txt), "%03lu %03lu\nRefresh in %lus", (unsigned long)(code / 1000), (unsigned long)(code % 1000), (unsigned long)left);
+        lv_obj_t *l = lv_label_create(ov);
+        lv_label_set_text(l, txt);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xFEF08A), 0);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, -12);
+        add_btn(ov, "Refresh", 108, 300, 120, 44, 0x7C3AED, cb_pro_tool, (void *)4);
+        add_btn(ov, "Back",    238, 300, 120, 44, 0x334155, on_close_btn, NULL);
+    } else if (id == 5) { /* Mute Toggle */
+        togepi_hw_set_muted(!togepi_hw_is_muted());
+        close_overlay(); show_toast(togepi_hw_is_muted() ? "Audio: MUTED" : "Audio: ON", 2000);
+    }
+}
+
+static void open_pro_tools_menu(void) {
+    lv_obj_t *ov = make_overlay_shell("1.75C Pro Tools");
+    add_btn(ov, "Leveler",    78, 126, 145, 56, 0x16A34A, cb_pro_tool, (void *)0);
+    add_btn(ov, "dB Meter",  243, 126, 145, 56, 0x0284C7, cb_pro_tool, (void *)1);
+    add_btn(ov, "Rec 4s Mic", 78, 196, 145, 56, 0xDC2626, cb_pro_tool, (void *)2);
+    add_btn(ov, "Play Memo", 243, 196, 145, 56, 0xD97706, cb_pro_tool, (void *)3);
+    add_btn(ov, "2FA Code",   78, 266, 145, 56, 0x7C3AED, cb_pro_tool, (void *)4);
+    add_btn(ov, togepi_hw_is_muted() ? "Audio:OFF" : "Audio:ON", 243, 266, 145, 56, 0x475569, cb_pro_tool, (void *)5);
+    add_btn(ov, "Back",      173, 376, 120, 44, 0x334155, on_close_btn, NULL);
+}
+
 static void open_launcher(void) {
     lv_obj_t *ov = make_overlay_shell("Pokedex OS");
     add_btn(ov, "Pet Home",   78, 110, 145, 50, 0xDC2626, cb_launcher, (void *)0);
@@ -603,7 +679,7 @@ static void open_launcher(void) {
     add_btn(ov, "HM05 Flash",243, 172, 145, 50, 0xCA8A04, cb_launcher, (void *)3);
     add_btn(ov, "Watch AOD",  78, 234, 145, 50, 0x475569, cb_launcher, (void *)4);
     add_btn(ov, "Sleep+Alert",243, 234, 145, 50, 0x1E293B, cb_launcher, (void *)5);
-    add_btn(ov, "Audio",      78, 296, 145, 50, 0x7C3AED, cb_launcher, (void *)6);
+    add_btn(ov, "Pro Tools",  78, 296, 145, 50, 0x7C3AED, cb_launcher, (void *)6);
     add_btn(ov, "Wi-Fi AP",  243, 296, 145, 50, 0x0891B2, cb_launcher, (void *)7);
     add_btn(ov, "Close",     173, 378, 120, 42, 0x334155, on_close_btn, NULL);
 }
@@ -811,6 +887,16 @@ static void frame_tick_cb(lv_timer_t *timer) {
     hw_event_t ev;
     while ((ev = togepi_hw_poll_event()) != HW_EVT_NONE) {
         s_last_act_ms = t;
+        if (ev == HW_EVT_LIFT_WAKE) {
+            togepi_hw_display_on(true);
+            continue;
+        }
+        if (ev == HW_EVT_SHAKE_STEP) {
+            g.steps += 5;
+            g.coins += 2;
+            if (g.weight_dg > 12) g.weight_dg--;
+            continue;
+        }
         if (!togepi_hw_display_is_on()) { togepi_hw_display_on(true); continue; }
         if (ev == HW_EVT_BOOT_SHORT) {
             if (s_overlay) close_overlay();

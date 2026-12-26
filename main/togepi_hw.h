@@ -50,6 +50,13 @@ void togepi_hw_start_wifi_portal(void);
 void togepi_hw_sync_cloud_async(void);
 const char *togepi_hw_get_last_cloud_reply(void);
 
+/* Squeezing 100% of Waveshare 1.75C hardware: QMI8658 IMU, ES7210 Dual Mic, TOTP 2FA */
+bool togepi_hw_get_accel_mg(float *ax, float *ay, float *az);
+float togepi_hw_sample_db(void);
+bool togepi_hw_record_voice_memo(int seconds);
+void togepi_hw_play_voice_memo(void);
+uint32_t togepi_hw_compute_totp(uint32_t *secs_left);
+
 #ifdef __cplusplus
 }
 #endif

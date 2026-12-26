@@ -665,6 +665,147 @@ void togepi_hw_get_status(hw_status_t *out) {
     out->ip_addr[sizeof(out->ip_addr) - 1] = '\0';
 }
 
+#include "qmi8658.h"
+#include "mbedtls/md.h"
+
+static qmi8658_dev_t s_imu;
+static bool s_imu_ok = false;
+static float s_ax_mg = 0.0f, s_ay_mg = 0.0f, s_az_mg = 1000.0f;
+static esp_codec_dev_handle_t s_mic = NULL;
+
+static void imu_init_and_poll_task(void *arg) {
+    (void)arg;
+    i2c_master_bus_handle_t bus = bsp_i2c_get_handle();
+    if (!bus || qmi8658_init(&s_imu, bus, 0x6B) != ESP_OK) {
+        ESP_LOGW(TAG, "QMI8658 IMU not detected");
+        vTaskDelete(NULL);
+        return;
+    }
+    qmi8658_set_accel_range(&s_imu, QMI8658_ACCEL_RANGE_4G);
+    qmi8658_set_accel_odr(&s_imu, QMI8658_ACCEL_ODR_125HZ);
+    qmi8658_enable_accel(&s_imu, true);
+    s_imu_ok = true;
+    ESP_LOGI(TAG, "QMI8658 6-axis IMU ready (Lift-to-Wake + Pokewalker + Bubble Level)");
+
+    int64_t last_step_us = 0;
+    bool was_flat = false;
+    while (1) {
+        float x = 0, y = 0, z = 1000.0f;
+        if (qmi8658_read_accel(&s_imu, &x, &y, &z) == ESP_OK) {
+            s_ax_mg = x; s_ay_mg = y; s_az_mg = z;
+            s_tilt_x = fmaxf(-1.0f, fminf(1.0f, x / 700.0f));
+            s_tilt_y = fmaxf(-1.0f, fminf(1.0f, y / 700.0f));
+            float mag = sqrtf(x * x + y * y + z * z);
+            int64_t now_us = esp_timer_get_time();
+
+            /* Pokewalker Pedometer / Shake-to-Step detection */
+            if (mag > 1650.0f && (now_us - last_step_us) > 450000LL) {
+                last_step_us = now_us;
+                push_evt(HW_EVT_SHAKE_STEP);
+            }
+            /* Lift-to-Wake from AMOLED Deep Sleep */
+            bool is_flat = (fabsf(z) > 880.0f && sqrtf(x * x + y * y) < 300.0f);
+            bool is_lifted = (z > 450.0f && y > 380.0f && fabsf(x) < 420.0f);
+            if (!s_disp_on && was_flat && is_lifted) {
+                push_evt(HW_EVT_LIFT_WAKE);
+                was_flat = false;
+            } else if (is_flat) {
+                was_flat = true;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(s_disp_on ? 60 : 180));
+    }
+}
+
+bool togepi_hw_get_accel_mg(float *ax, float *ay, float *az) {
+    if (ax) *ax = s_ax_mg;
+    if (ay) *ay = s_ay_mg;
+    if (az) *az = s_az_mg;
+    return s_imu_ok;
+}
+
+/* ==================== ES7210 DUAL MIC: NOISE dB METER + VOICE MEMO ==================== */
+static bool ensure_mic(void) {
+    if (s_mic) return true;
+    s_mic = bsp_audio_codec_microphone_init();
+    if (s_mic) esp_codec_dev_set_in_gain(s_mic, 24.0f);
+    return s_mic != NULL;
+}
+
+float togepi_hw_sample_db(void) {
+    if (!ensure_mic()) return 42.0f;
+    esp_codec_dev_sample_info_t fs = { .sample_rate = 16000, .channel = 1, .bits_per_sample = 16 };
+    if (esp_codec_dev_open(s_mic, &fs) != ESP_OK) return 42.0f;
+    static int16_t buf[256];
+    double sum_sq = 0.0;
+    if (esp_codec_dev_read(s_mic, buf, sizeof(buf)) == ESP_OK) {
+        for (int i = 0; i < 256; i++) sum_sq += (double)buf[i] * (double)buf[i];
+    }
+    esp_codec_dev_close(s_mic);
+    double rms = sqrt(sum_sq / 256.0);
+    float db = (rms > 1.0) ? (float)(20.0 * log10(rms) + 12.0) : 30.0f;
+    if (db < 30.0f) db = 30.0f;
+    if (db > 105.0f) db = 105.0f;
+    return db;
+}
+
+bool togepi_hw_record_voice_memo(int seconds) {
+    if (seconds < 1) seconds = 1;
+    if (seconds > 8) seconds = 8;
+    if (!ensure_mic()) return false;
+    FILE *f = fopen("/assets/memo.wav", "wb");
+    if (!f) return false;
+
+    uint32_t data_bytes = (uint32_t)seconds * 16000 * 2;
+    uint32_t riff_sz = 36 + data_bytes;
+    uint8_t hdr[44] = {
+        'R','I','F','F', (uint8_t)(riff_sz), (uint8_t)(riff_sz>>8), (uint8_t)(riff_sz>>16), (uint8_t)(riff_sz>>24),
+        'W','A','V','E','f','m','t',' ', 16,0,0,0, 1,0, 1,0,
+        0x80,0x3E,0,0, 0x00,0x7D,0,0, 2,0, 16,0,
+        'd','a','t','a', (uint8_t)(data_bytes), (uint8_t)(data_bytes>>8), (uint8_t)(data_bytes>>16), (uint8_t)(data_bytes>>24)
+    };
+    fwrite(hdr, 1, 44, f);
+
+    esp_codec_dev_sample_info_t fs = { .sample_rate = 16000, .channel = 1, .bits_per_sample = 16 };
+    if (esp_codec_dev_open(s_mic, &fs) == ESP_OK) {
+        static int16_t pcm[512];
+        uint32_t rem = data_bytes;
+        while (rem > 0) {
+            uint32_t chunk = rem > sizeof(pcm) ? sizeof(pcm) : rem;
+            if (esp_codec_dev_read(s_mic, pcm, chunk) == ESP_OK) fwrite(pcm, 1, chunk, f);
+            rem -= chunk;
+        }
+        esp_codec_dev_close(s_mic);
+    }
+    fclose(f);
+    ESP_LOGI(TAG, "Saved %ds voice memo to /assets/memo.wav", seconds);
+    return true;
+}
+
+void togepi_hw_play_voice_memo(void) {
+    if (!s_audio_q || s_muted) return;
+    audio_cmd_t cmd = { .is_tone = false };
+    strncpy(cmd.wav_path, "/assets/memo.wav", sizeof(cmd.wav_path) - 1);
+    xQueueOverwrite(s_audio_q, &cmd);
+}
+
+/* ==================== OFFLINE TOTP 2FA AUTHENTICATOR (RFC 6238 HMAC-SHA1) ==================== */
+uint32_t togepi_hw_compute_totp(uint32_t *secs_left) {
+    static const uint8_t demo_key[10] = { 'T','O','G','E','P','I','1','7','5','C' };
+    uint64_t now_s = (uint64_t)time(NULL);
+    if (now_s < 1700000000ULL) now_s = 1766750000ULL + (uint64_t)(esp_timer_get_time() / 1000000ULL);
+    if (secs_left) *secs_left = 30U - (uint32_t)(now_s % 30ULL);
+    uint64_t step = now_s / 30ULL;
+    uint8_t msg[8];
+    for (int i = 7; i >= 0; i--) { msg[i] = (uint8_t)(step & 0xFF); step >>= 8; }
+    uint8_t hmac[20] = {0};
+    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), demo_key, sizeof(demo_key), msg, sizeof(msg), hmac);
+    int off = hmac[19] & 0x0F;
+    uint32_t bin = ((uint32_t)(hmac[off] & 0x7F) << 24) | ((uint32_t)hmac[off+1] << 16) |
+                   ((uint32_t)hmac[off+2] << 8) | (uint32_t)hmac[off+3];
+    return bin % 1000000U;
+}
+
 bool togepi_hw_init(void) {
     setenv("TZ", "CST-8", 1);
     tzset();
@@ -687,5 +828,6 @@ bool togepi_hw_init(void) {
 
     xTaskCreate(hw_poll_task, "hw_poll", 3072, NULL, 4, NULL);
     xTaskCreate(audio_task, "audio_wav", 4096, NULL, 5, NULL);
+    xTaskCreate(imu_init_and_poll_task, "imu_qmi", 3072, NULL, 3, NULL);
     return true;
 }
