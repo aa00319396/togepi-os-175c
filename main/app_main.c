@@ -167,6 +167,8 @@ static lv_obj_t *s_watch_time_lbl = NULL;
 static lv_obj_t *s_watch_date_lbl = NULL;
 static lv_obj_t *s_watch_info_lbl = NULL;
 static lv_obj_t *s_home_btn = NULL;
+static lv_obj_t *s_guess_l_lbl = NULL;
+static lv_obj_t *s_guess_r_lbl = NULL;
 static lv_obj_t *s_toast_lbl = NULL;
 static lv_obj_t *s_dlg_box = NULL;
 static lv_obj_t *s_dlg_title = NULL;
@@ -178,6 +180,9 @@ static int64_t s_dlg_until_ms = 0;
 static bool    s_dlg_persist = false;
 static int     s_misty_step = 0;
 static int64_t s_misty_reply_at = 0;
+static int     s_routine_slot = -1;
+static int64_t s_routine_pause_until_ms = 0;
+static int64_t s_routine_next_act_ms = 0;
 static char    s_misty_reply_txt[96];
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
@@ -546,6 +551,7 @@ static int64_t s_test_alert_at = 0;
 
 static void togepi_wake_with_alert(const char *sender, const char *body) {
     s_last_act_ms = now_ms();
+    s_routine_pause_until_ms = s_last_act_ms + 180000;
     togepi_hw_display_on(true);
     togepi_hw_play_cry("rotom");
     s_mode = MODE_PET;
@@ -1180,6 +1186,48 @@ static void draw_companion(const char *ckey, int x, int y) {
     tgfx_blit_grounded(wkey, col, row, x, y, h, s_cdir == 3, bounce, true, NULL);
 }
 
+static void draw_cute_hand(int cx, int cy, int scale, bool point_right, bool golden) {
+    static const char *HAND[12] = {
+        "....#####.......",
+        "...#WWWWW#......",
+        ".###WWWWW######.",
+        "#CC#WWWWWWWWWWW#",
+        "#CC#WWWWWWWWWWW#",
+        "#CC#WWWWWWWW###.",
+        "#CC#WWWWWW#.....",
+        "#CC#WWWWWWW#....",
+        "#CC#WWWWWSS#....",
+        ".###WWWWSSS#....",
+        "....#######.....",
+        "................"
+    };
+    uint16_t *fb = tgfx_framebuffer();
+    if (!fb) return;
+    uint16_t c_out  = tgfx_rgb565(30, 41, 59);
+    uint16_t c_wht  = golden ? tgfx_rgb565(254, 249, 195) : tgfx_rgb565(255, 251, 235);
+    uint16_t c_shd  = golden ? tgfx_rgb565(253, 224, 71)  : tgfx_rgb565(253, 230, 138);
+    uint16_t c_cuff = golden ? tgfx_rgb565(250, 204, 21)  : tgfx_rgb565(251, 113, 133);
+    int w = 16 * scale, h = 12 * scale;
+    int x0 = cx - w / 2, y0 = cy - h / 2;
+    for (int r = 0; r < 12; r++) {
+        for (int c = 0; c < 16; c++) {
+            char ch = HAND[r][point_right ? c : (15 - c)];
+            if (ch == '.') continue;
+            uint16_t col = (ch == '#') ? c_out : (ch == 'W') ? c_wht : (ch == 'S') ? c_shd : c_cuff;
+            int px0 = x0 + c * scale, py0 = y0 + r * scale;
+            for (int dy = 0; dy < scale; dy++) {
+                int py = py0 + dy;
+                if (py < 0 || py >= 466) continue;
+                uint16_t *row = &fb[py * 466];
+                for (int dx = 0; dx < scale; dx++) {
+                    int px = px0 + dx;
+                    if (px >= 0 && px < 466) row[px] = col;
+                }
+            }
+        }
+    }
+}
+
 static void frame_tick_cb(lv_timer_t *timer) {
     (void)timer;
     int64_t t = now_ms();
@@ -1271,6 +1319,16 @@ static void frame_tick_cb(lv_timer_t *timer) {
         bool show_home = (s_mode == MODE_PET && s_overlay == NULL && (s_loc != LOC_ROOM || s_bath));
         if (show_home) lv_obj_clear_flag(s_home_btn, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(s_home_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_guess_l_lbl && s_guess_r_lbl) {
+        bool show_guess = (s_mode == MODE_MINI_GUESS && s_overlay == NULL);
+        if (show_guess) {
+            lv_obj_clear_flag(s_guess_l_lbl, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_guess_r_lbl, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_guess_l_lbl, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_guess_r_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 
     /* Sync Watch AOD big-clock visibility */
@@ -1377,8 +1435,25 @@ static void frame_tick_cb(lv_timer_t *timer) {
         tgfx_blit_bg(SEASON_BG[g.season]);
         if (s_mg_phase == 0) tgfx_blit_grounded("togepi_egg_metro", 0, 1, 233, 294, 92, false, (int)(fabsf(sinf(t * 0.01f)) * 5), true, NULL);
         else tgfx_blit_grounded("togepi_walk3", 1, 2, 233, 294, 92, s_mg_ans == 1, s_mg_pick == s_mg_ans ? 14 : 0, true, NULL);
-        tgfx_fill_rect_alpha(86, 352, 130, 48, 220, 38, 38, 220);
-        tgfx_fill_rect_alpha(250, 352, 130, 48, 220, 38, 38, 220);
+        int bob = (int)(sinf(t * 0.009f) * 4.0f);
+        bool rev = (s_mg_phase == 1);
+        /* Left & Right choice boxes with cute animated pointing hands */
+        if (rev && s_mg_ans == 0) tgfx_fill_rect_alpha(78, 338, 138, 58, 22, 163, 74, 235);
+        else if (rev) tgfx_fill_rect_alpha(78, 338, 138, 58, 71, 85, 105, 195);
+        else tgfx_fill_rect_alpha(78, 338, 138, 58, 220, 38, 38, 225);
+
+        if (rev && s_mg_ans == 1) tgfx_fill_rect_alpha(250, 338, 138, 58, 22, 163, 74, 235);
+        else if (rev) tgfx_fill_rect_alpha(250, 338, 138, 58, 71, 85, 105, 195);
+        else tgfx_fill_rect_alpha(250, 338, 138, 58, 220, 38, 38, 225);
+
+        draw_cute_hand(124 - bob, 367, 3, false, rev && s_mg_ans == 0);
+        draw_cute_hand(342 + bob, 367, 3, true,  rev && s_mg_ans == 1);
+
+        /* Big cute pointing hand beside Togepi during reveal! */
+        if (rev) {
+            if (s_mg_ans == 0) draw_cute_hand(142 - bob, 248, 4, false, true);
+            else draw_cute_hand(324 + bob, 248, 4, true, true);
+        }
         lv_obj_invalidate(s_canvas);
         return;
     }
@@ -1412,6 +1487,75 @@ static void frame_tick_cb(lv_timer_t *timer) {
         }
         lv_obj_invalidate(s_canvas);
         return;
+    }
+
+    /* ===== 24-HOUR DAILY LIFE ROUTINE (ACTIVE AFTER NTP TIME SYNC) ===== */
+    if (s_loc == LOC_ROOM && s_mode == MODE_PET && !s_bath && s_food_item < 0 && t >= s_routine_pause_until_ms) {
+        time_t now_t = time(NULL);
+        struct tm tm_i;
+        localtime_r(&now_t, &tm_i);
+        if (tm_i.tm_year + 1900 >= 2024) {
+            int mins = tm_i.tm_hour * 60 + tm_i.tm_min;
+            int slot;
+            if (mins >= 420 && mins < 540)       slot = 0; /* 07:00-08:59 Wake up & Breakfast */
+            else if (mins >= 540 && mins < 720)  slot = 1; /* 09:00-11:59 Morning Play */
+            else if (mins >= 720 && mins < 810)  slot = 2; /* 12:00-13:29 Lunchtime */
+            else if (mins >= 810 && mins < 900)  slot = 3; /* 13:30-14:59 Afternoon Nap */
+            else if (mins >= 900 && mins < 1080) slot = 4; /* 15:00-17:59 Afternoon Play */
+            else if (mins >= 1080 && mins < 1260)slot = 5; /* 18:00-20:59 Dinner & Wind-down */
+            else                                 slot = 6; /* 21:00-06:59 Night Sleep */
+
+            if (slot != s_routine_slot) {
+                s_routine_slot = slot;
+                s_routine_next_act_ms = t + 4000;
+                if (slot == 0) {
+                    g.lights_off = 0; s_want_bed = false; s_in_bed = false;
+                    s_ptx = ROOM_TABLE_X - 36; s_pty = ROOM_TABLE_Y + 6;
+                    togepi_hw_play_cry(STAGE_CRIES[g.stage]);
+                    show_toast("早安！波克比起床囉！", 2600);
+                } else if (slot == 1) {
+                    g.lights_off = 0; s_want_bed = false;
+                    s_ball_on = true; s_bx = 233; s_by = 320; s_bvx = 3.6f; s_bvy = 2.4f; s_ball_until_ms = t + 7000;
+                    show_toast("波克比跑去玩精靈球囉！", 2400);
+                } else if (slot == 2) {
+                    g.lights_off = 0; s_want_bed = false;
+                    s_ptx = ROOM_TABLE_X - 36; s_pty = ROOM_TABLE_Y + 6;
+                    show_toast("波克比到桌邊等點心囉！", 2400);
+                } else if (slot == 3) {
+                    g.lights_off = 0; s_want_bed = true;
+                    show_toast("波克比縮回蛋殼休息一下！", 2600);
+                } else if (slot == 4) {
+                    g.lights_off = 0; s_want_bed = false; s_in_bed = false;
+                    togepi_hw_play_cry(STAGE_CRIES[g.stage]);
+                    show_toast("波克比醒來囉！一起玩耍！", 2400);
+                } else if (slot == 5) {
+                    g.lights_off = 0; s_want_bed = false;
+                    s_ptx = ROOM_TABLE_X - 36; s_pty = ROOM_TABLE_Y + 6;
+                    show_toast("波克比想去桌邊吃點心！", 2400);
+                } else {
+                    g.lights_off = 1; s_want_bed = true;
+                    show_toast("時間到了，波克比回蛋床睡覺囉！", 2600);
+                }
+            } else if (t >= s_routine_next_act_ms) {
+                s_routine_next_act_ms = t + 35000 + (rand() % 25000);
+                if (slot == 0 || slot == 2 || (slot == 5 && mins < 1170)) {
+                    /* Mealtime: wander near the dining table */
+                    s_ptx = ROOM_TABLE_X - 38 + (rand() % 24);
+                    s_pty = ROOM_TABLE_Y + 4 + (rand() % 18);
+                    clamp_floor(&s_ptx, &s_pty);
+                } else if (slot == 1 || slot == 4) {
+                    /* Playtime: occasionally roll the Poké Ball by itself */
+                    if (!s_ball_on && (rand() % 100) < 45) {
+                        s_ball_on = true; s_bx = ROOM_TOYBOX_X + 20; s_by = ROOM_TOYBOX_Y + 12;
+                        s_bvx = 3.8f; s_bvy = 2.6f; s_ball_until_ms = t + 7000;
+                    }
+                } else if (slot == 3) {
+                    s_want_bed = true;
+                } else if (slot == 6) {
+                    g.lights_off = 1; s_want_bed = true;
+                }
+            }
+        }
     }
 
     /* ===== NORMAL PET STAGE AI + 2.5D RENDERING ===== */
@@ -1716,6 +1860,21 @@ void app_main(void) {
     lv_obj_set_style_text_font(hb_lbl, &togepi_font_tc_16, 0);
     lv_obj_center(hb_lbl);
     lv_obj_add_flag(s_home_btn, LV_OBJ_FLAG_HIDDEN);
+
+    /* Cute Left / Right Labels for Metronome Guess Mini-Game */
+    s_guess_l_lbl = lv_label_create(scr);
+    lv_label_set_text(s_guess_l_lbl, "左");
+    lv_obj_set_style_text_color(s_guess_l_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(s_guess_l_lbl, &togepi_font_tc_20, 0);
+    lv_obj_set_pos(s_guess_l_lbl, 174, 353);
+    lv_obj_add_flag(s_guess_l_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    s_guess_r_lbl = lv_label_create(scr);
+    lv_label_set_text(s_guess_r_lbl, "右");
+    lv_obj_set_style_text_color(s_guess_r_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(s_guess_r_lbl, &togepi_font_tc_20, 0);
+    lv_obj_set_pos(s_guess_r_lbl, 270, 353);
+    lv_obj_add_flag(s_guess_r_lbl, LV_OBJ_FLAG_HIDDEN);
 
     /* Bottom Toast Pill (round-screen safe wrap & position) */
     s_toast_lbl = lv_label_create(scr);
