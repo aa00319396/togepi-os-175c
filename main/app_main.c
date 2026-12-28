@@ -188,10 +188,19 @@ static char    s_misty_reply_txt[96];
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
 /* ================= NVS PERSISTENCE ================= */
+static volatile bool s_save_dirty = false;
+
 static void state_save(void) {
+    s_save_dirty = true;
+}
+
+static void state_save_flush_now(void) {
+    if (!s_save_dirty) return;
+    s_save_dirty = false;
+    save_state_t snap = g;
     nvs_handle_t h;
     if (nvs_open("togepios", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "save_v2", &g, sizeof(g));
+        nvs_set_blob(h, "save_v2", &snap, sizeof(snap));
         nvs_commit(h);
         nvs_close(h);
     }
@@ -280,8 +289,11 @@ static void hide_dialog(void) {
 
 static void close_overlay(void) {
     if (s_overlay) {
-        lv_obj_del(s_overlay);
+        lv_obj_t *old = s_overlay;
         s_overlay = NULL;
+        lv_obj_add_flag(old, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(old, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_delete_async(old);
     }
     if (s_dlg_box && (s_dlg_persist || now_ms() < s_dlg_until_ms)) {
         lv_obj_clear_flag(s_dlg_box, LV_OBJ_FLAG_HIDDEN);
@@ -1389,9 +1401,11 @@ static void frame_tick_cb(lv_timer_t *timer) {
             int reward = s_mg_score * 12;
             g.coins += reward; g.happy = (g.happy + 20 > 100) ? 100 : g.happy + 20;
             if (g.weight_dg > 12) g.weight_dg--;
-            s_mode = MODE_PET; state_save(); togepi_hw_play_tone(1318, 90);
+            s_mode = MODE_PET; s_last_act_ms = t; s_routine_pause_until_ms = t + 180000;
+            state_save(); togepi_hw_play_tone(1318, 90);
             char msg[96]; snprintf(msg, sizeof(msg), "接樹果 %d 分！+%dG！", s_mg_score, reward);
-            show_toast(msg, 3000); return;
+            show_toast(msg, 3000);
+            tgfx_blit_bg(SEASON_BG[g.season]); lv_obj_invalidate(s_canvas); return;
         }
         tgfx_blit_bg("bg_day");
         if (t - s_mg_spawn_ms > 680 && s_drop_cnt < 10) {
@@ -1426,9 +1440,14 @@ static void frame_tick_cb(lv_timer_t *timer) {
                 int reward = s_mg_wins * 22 + (s_mg_wins >= 4 ? 50 : 0);
                 g.coins += reward; g.happy = (g.happy + 22 > 100) ? 100 : g.happy + 22;
                 g.discipline = (g.discipline + 8 > 100) ? 100 : g.discipline + 8;
-                s_mode = MODE_PET; state_save();
+                s_mode = MODE_PET; s_mg_phase = 0; s_mg_pick = -1;
+                s_last_act_ms = t; s_routine_pause_until_ms = t + 180000;
+                if (s_guess_l_lbl) lv_obj_add_flag(s_guess_l_lbl, LV_OBJ_FLAG_HIDDEN);
+                if (s_guess_r_lbl) lv_obj_add_flag(s_guess_r_lbl, LV_OBJ_FLAG_HIDDEN);
+                state_save(); togepi_hw_play_tone(1318, 90);
                 char msg[96]; snprintf(msg, sizeof(msg), "揮指猜中 %d/5 題！+%dG！", s_mg_wins, reward);
-                show_toast(msg, 3000); return;
+                show_toast(msg, 3000);
+                tgfx_blit_bg(SEASON_BG[g.season]); lv_obj_invalidate(s_canvas); return;
             }
             s_mg_round++; s_mg_phase = 0; s_mg_pick = -1;
         }
@@ -1466,9 +1485,11 @@ static void frame_tick_cb(lv_timer_t *timer) {
             g.coins += reward; g.clean = (g.clean + 15 > 100) ? 100 : g.clean + 15;
             g.happy = (g.happy + 24 > 100) ? 100 : g.happy + 24;
             if (g.status == 1 && g.clean >= 80) g.status = 0;
-            s_mode = MODE_PET; state_save();
+            s_mode = MODE_PET; s_last_act_ms = t; s_routine_pause_until_ms = t + 180000;
+            state_save(); togepi_hw_play_tone(1318, 90);
             char msg[96]; snprintf(msg, sizeof(msg), "泡泡派對 %d 分！+%dG！", s_mg_score, reward);
-            show_toast(msg, 3000); return;
+            show_toast(msg, 3000);
+            tgfx_blit_bg(SEASON_BG[g.season]); lv_obj_invalidate(s_canvas); return;
         }
         tgfx_blit_bg("home_marill");
         if (t - s_mg_spawn_ms > 560 && s_drop_cnt < 10) {
@@ -1737,8 +1758,12 @@ static void frame_tick_cb(lv_timer_t *timer) {
 /* 15-Second Tamagotchi Care Decay / Sleep Recovery / Sickness & Care Call Task */
 static void care_task(void *arg) {
     (void)arg;
+    int ticks = 0;
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(15000));
+        vTaskDelay(pdMS_TO_TICKS(500));
+        state_save_flush_now();
+        if (++ticks < 30) continue;
+        ticks = 0;
         if (s_in_bed || g.lights_off) {
             g.energy = (g.energy + 6 > 100) ? 100 : g.energy + 6;
         } else {
@@ -1918,7 +1943,7 @@ void app_main(void) {
     lv_timer_create(frame_tick_cb, 50, NULL);
     togepi_hw_unlock();
 
-    xTaskCreate(care_task, "care_loop", 2048, NULL, 3, NULL);
+    xTaskCreate(care_task, "care_loop", 4096, NULL, 3, NULL);
     togepi_hw_play_cry(STAGE_CRIES[g.stage]);
     show_toast("歡迎來到波克比電子寵物 v1.2！", 3000);
 }

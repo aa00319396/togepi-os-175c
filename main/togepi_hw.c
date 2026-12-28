@@ -125,9 +125,10 @@ void togepi_hw_display_on(bool on) {
         vTaskDelay(pdMS_TO_TICKS(120));
         esp_lcd_panel_disp_on_off(s_panel, true);
         togepi_hw_set_brightness(s_bright);
-        bool locked = (esp_lv_adapter_lock(20) == ESP_OK);
-        if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
-        if (locked) esp_lv_adapter_unlock();
+        if (esp_lv_adapter_lock(20) == ESP_OK) {
+            if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+            esp_lv_adapter_unlock();
+        }
     } else {
         togepi_hw_set_brightness(0);
         esp_lcd_panel_disp_on_off(s_panel, false); /* DISPOFF */
@@ -140,8 +141,8 @@ bool togepi_hw_display_is_on(void) { return s_disp_on; }
 
 static bool display_start(void) {
     esp_lv_adapter_config_t acfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
-    acfg.task_stack_size = 20 * 1024;
-    acfg.stack_in_psram = true;
+    acfg.task_stack_size = 12 * 1024;
+    acfg.stack_in_psram = false; /* Must be internal SRAM to prevent SPI Flash/NVS cache-disable panic */
     if (esp_lv_adapter_init(&acfg) != ESP_OK) return false;
 
     const bsp_display_config_t dcfg = {
