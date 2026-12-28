@@ -163,6 +163,9 @@ static int64_t s_mg_spawn_ms = 0, s_mg_rev_ms = 0;
 /* LVGL UI objects */
 static lv_obj_t *s_canvas = NULL;
 static lv_obj_t *s_hud_pill = NULL;
+static lv_obj_t *s_watch_time_lbl = NULL;
+static lv_obj_t *s_watch_date_lbl = NULL;
+static lv_obj_t *s_watch_info_lbl = NULL;
 static lv_obj_t *s_toast_lbl = NULL;
 static lv_obj_t *s_dlg_box = NULL;
 static lv_obj_t *s_dlg_title = NULL;
@@ -1245,6 +1248,22 @@ static void frame_tick_cb(lv_timer_t *timer) {
         lv_label_set_text(s_hud_pill, hbuf);
     }
 
+    /* Sync Watch AOD big-clock visibility */
+    bool show_watch_ui = (s_mode == MODE_WATCH && s_overlay == NULL);
+    if (s_watch_time_lbl) {
+        if (show_watch_ui) {
+            lv_obj_clear_flag(s_watch_time_lbl, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_watch_date_lbl, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(s_watch_info_lbl, LV_OBJ_FLAG_HIDDEN);
+            if (s_hud_pill) lv_obj_add_flag(s_hud_pill, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_watch_time_lbl, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_watch_date_lbl, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_watch_info_lbl, LV_OBJ_FLAG_HIDDEN);
+            if (s_hud_pill) lv_obj_clear_flag(s_hud_pill, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
     /* Skip heavy full-screen canvas redraw while an overlay menu is open for instant touch */
     if (s_overlay != NULL) return;
 
@@ -1255,9 +1274,26 @@ static void frame_tick_cb(lv_timer_t *timer) {
         return;
     }
     if (s_mode == MODE_WATCH) {
+        static int watch_div = 12;
+        if (++watch_div >= 12 && s_watch_time_lbl) {
+            watch_div = 0;
+            time_t now_t = time(NULL);
+            struct tm tm_i;
+            localtime_r(&now_t, &tm_i);
+            static const char *WDAYS[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+            int wd = (tm_i.tm_wday >= 0 && tm_i.tm_wday < 7) ? tm_i.tm_wday : 0;
+            char tbuf[16], dbuf[32], ibuf[48];
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", tm_i.tm_hour, tm_i.tm_min);
+            snprintf(dbuf, sizeof(dbuf), "%04d/%02d/%02d  %s", tm_i.tm_year + 1900, tm_i.tm_mon + 1, tm_i.tm_mday, WDAYS[wd]);
+            snprintf(ibuf, sizeof(ibuf), "%s %d%%  %lu步", st.usb_plugged ? "充電中" : "電量", st.battery_pct, (unsigned long)g.steps);
+            lv_label_set_text(s_watch_time_lbl, tbuf);
+            lv_label_set_text(s_watch_date_lbl, dbuf);
+            lv_label_set_text(s_watch_info_lbl, ibuf);
+            lv_obj_set_style_text_color(s_watch_info_lbl, lv_color_hex(st.usb_plugged ? 0x4ADE80 : 0xCBD5E1), 0);
+        }
         tgfx_clear(0x0000);
         tgfx_draw_arc_rim(-1.57f, 4.71f, st.battery_pct / 100.0f, st.usb_plugged ? tgfx_rgb565(74, 222, 128) : tgfx_rgb565(239, 68, 68));
-        draw_pet(233, 336, t, false, NULL);
+        draw_pet(233, 366, t, false, NULL);
         lv_obj_invalidate(s_canvas);
         return;
     }
@@ -1617,16 +1653,41 @@ void app_main(void) {
     lv_obj_set_style_text_font(s_hud_pill, &togepi_font_tc_16, 0);
     lv_obj_align(s_hud_pill, LV_ALIGN_TOP_MID, 0, 14);
 
-    /* Bottom Toast Pill */
+    /* Center Big Digital Clock for Watch AOD Mode */
+    s_watch_time_lbl = lv_label_create(scr);
+    lv_label_set_text(s_watch_time_lbl, "12:00");
+    lv_obj_set_style_text_color(s_watch_time_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(s_watch_time_lbl, &lv_font_montserrat_48, 0);
+    lv_obj_align(s_watch_time_lbl, LV_ALIGN_CENTER, 0, -68);
+    lv_obj_add_flag(s_watch_time_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    s_watch_date_lbl = lv_label_create(scr);
+    lv_label_set_text(s_watch_date_lbl, "2026/12/28  MON");
+    lv_obj_set_style_text_color(s_watch_date_lbl, lv_color_hex(0x93C5FD), 0);
+    lv_obj_set_style_text_font(s_watch_date_lbl, &lv_font_montserrat_20, 0);
+    lv_obj_align(s_watch_date_lbl, LV_ALIGN_CENTER, 0, -20);
+    lv_obj_add_flag(s_watch_date_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    s_watch_info_lbl = lv_label_create(scr);
+    lv_label_set_text(s_watch_info_lbl, "電量 92%  0步");
+    lv_obj_set_style_text_color(s_watch_info_lbl, lv_color_hex(0xCBD5E1), 0);
+    lv_obj_set_style_text_font(s_watch_info_lbl, &togepi_font_tc_16, 0);
+    lv_obj_align(s_watch_info_lbl, LV_ALIGN_CENTER, 0, 14);
+    lv_obj_add_flag(s_watch_info_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    /* Bottom Toast Pill (round-screen safe wrap & position) */
     s_toast_lbl = lv_label_create(scr);
+    lv_label_set_long_mode(s_toast_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_max_width(s_toast_lbl, 268, 0);
+    lv_obj_set_style_text_align(s_toast_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_color(s_toast_lbl, lv_color_hex(0x0F172A), 0);
     lv_obj_set_style_bg_opa(s_toast_lbl, LV_OPA_80, 0);
     lv_obj_set_style_radius(s_toast_lbl, 14, 0);
     lv_obj_set_style_pad_hor(s_toast_lbl, 14, 0);
-    lv_obj_set_style_pad_ver(s_toast_lbl, 5, 0);
+    lv_obj_set_style_pad_ver(s_toast_lbl, 6, 0);
     lv_obj_set_style_text_color(s_toast_lbl, lv_color_hex(0xFEF08A), 0);
     lv_obj_set_style_text_font(s_toast_lbl, &togepi_font_tc_16, 0);
-    lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -46);
     lv_obj_add_flag(s_toast_lbl, LV_OBJ_FLAG_HIDDEN);
 
     /* RPG Portrait Dialogue Box (auto-hides when menus open) */
