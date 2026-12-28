@@ -554,7 +554,7 @@ static void togepi_wake_with_alert(const char *sender, const char *body) {
 static void cb_launcher(lv_event_t *e) {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
     togepi_hw_play_tone(780, 40);
-    if (id == 0) { close_overlay(); s_mode = MODE_PET; }
+    if (id == 0) { close_overlay(); s_loc = LOC_ROOM; hide_dialog(); s_mode = MODE_PET; }
     else if (id == 1) { /* Rotom AI / Wi-Fi */
         togepi_hw_play_cry("rotom");
         togepi_hw_sync_cloud_async();
@@ -899,15 +899,6 @@ static void open_launcher(void) {
 static lv_point_t s_press_pt = {0, 0};
 static bool       s_press_valid = false;
 
-static void on_hud_pill_tap(lv_event_t *e) {
-    (void)e;
-    s_last_act_ms = now_ms();
-    if (!togepi_hw_display_is_on()) { togepi_hw_display_on(true); return; }
-    if (s_overlay) return;
-    togepi_hw_play_tone(780, 35);
-    open_launcher();
-}
-
 static void on_canvas_touch(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
     s_last_act_ms = now_ms();
@@ -988,14 +979,7 @@ static void on_canvas_touch(lv_event_t *e) {
     }
     if (!is_tap) return;
 
-    /* Bottom bar: Home return or Radial Pet Dock */
-    if (pt.y > 390) {
-        if (s_loc != LOC_ROOM) { s_loc = LOC_ROOM; hide_dialog(); show_toast("回到波克比的房間囉！", 2000); }
-        else open_pet_dock();
-        return;
-    }
-    /* Top pill tap -> 8-App Launcher */
-    if (pt.y < 86) { open_launcher(); return; }
+    /* Screen edge menu triggers disabled (Option 2): use BOOT short=Care, BOOT long=Pokedex */
 
     /* Poké Center visitors tap */
     if (s_loc == LOC_POKECENTER) {
@@ -1257,7 +1241,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
         struct tm tm_i;
         localtime_r(&now_t, &tm_i);
         char hbuf[64];
-        snprintf(hbuf, sizeof(hbuf), "圖鑑 %02d:%02d %s%d%%", tm_i.tm_hour, tm_i.tm_min, st.usb_plugged ? "+" : "", st.battery_pct);
+        snprintf(hbuf, sizeof(hbuf), "%02d:%02d %s%d%%", tm_i.tm_hour, tm_i.tm_min, st.usb_plugged ? "+" : "", st.battery_pct);
         lv_label_set_text(s_hud_pill, hbuf);
     }
 
@@ -1621,7 +1605,7 @@ void app_main(void) {
 
     /* Top Pokédex Status Pill */
     s_hud_pill = lv_label_create(scr);
-    lv_label_set_text(s_hud_pill, "圖鑑 12:00 92%");
+    lv_label_set_text(s_hud_pill, "12:00 92%");
     lv_obj_set_style_bg_color(s_hud_pill, lv_color_hex(0x0F172A), 0);
     lv_obj_set_style_bg_opa(s_hud_pill, LV_OPA_70, 0);
     lv_obj_set_style_border_color(s_hud_pill, lv_color_hex(0xDC2626), 0);
@@ -1632,9 +1616,6 @@ void app_main(void) {
     lv_obj_set_style_text_color(s_hud_pill, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(s_hud_pill, &togepi_font_tc_16, 0);
     lv_obj_align(s_hud_pill, LV_ALIGN_TOP_MID, 0, 14);
-    lv_obj_add_flag(s_hud_pill, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(s_hud_pill, 28);
-    lv_obj_add_event_cb(s_hud_pill, on_hud_pill_tap, LV_EVENT_CLICKED, NULL);
 
     /* Bottom Toast Pill */
     s_toast_lbl = lv_label_create(scr);
@@ -1677,5 +1658,5 @@ void app_main(void) {
 
     xTaskCreate(care_task, "care_loop", 2048, NULL, 3, NULL);
     togepi_hw_play_cry(STAGE_CRIES[g.stage]);
-    show_toast("歡迎來到波克比電子寵物 v1.1！", 3000);
+    show_toast("歡迎來到波克比電子寵物 v1.2！", 3000);
 }
