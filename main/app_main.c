@@ -166,6 +166,7 @@ static lv_obj_t *s_hud_pill = NULL;
 static lv_obj_t *s_watch_time_lbl = NULL;
 static lv_obj_t *s_watch_date_lbl = NULL;
 static lv_obj_t *s_watch_info_lbl = NULL;
+static lv_obj_t *s_home_btn = NULL;
 static lv_obj_t *s_toast_lbl = NULL;
 static lv_obj_t *s_dlg_box = NULL;
 static lv_obj_t *s_dlg_title = NULL;
@@ -321,6 +322,19 @@ static void on_close_btn(lv_event_t *e) {
     (void)e;
     togepi_hw_play_tone(680, 35);
     close_overlay();
+}
+
+static void on_go_home_btn(lv_event_t *e) {
+    (void)e;
+    togepi_hw_play_tone(780, 45);
+    close_overlay();
+    s_loc = LOC_ROOM;
+    s_mode = MODE_PET;
+    s_bath = false;
+    s_in_bed = false;
+    hide_dialog();
+    s_px = 198; s_py = 334; s_ptx = 198; s_pty = 334;
+    show_toast("回到波克比房間！", 2000);
 }
 
 /* Forward declarations of menus */
@@ -599,7 +613,11 @@ static void open_pet_dock(void) {
     add_btn(ov, "玩耍",  243, 204, 145, 58, 0x16A34A, cb_dock, (void *)3);
     add_btn(ov, "揮指功",  78, 278, 145, 58, 0x7C3AED, cb_dock, (void *)4);
     add_btn(ov, "狀態",243, 278, 145, 58, 0xDC2626, cb_dock, (void *)5);
-    add_btn(ov, "關閉", 173, 376, 120, 44, 0x334155, on_close_btn, NULL);
+    if (s_loc != LOC_ROOM || s_bath) {
+        add_btn(ov, "回波克比房間", 153, 376, 160, 44, 0xDC2626, on_go_home_btn, NULL);
+    } else {
+        add_btn(ov, "關閉", 173, 376, 120, 44, 0x334155, on_close_btn, NULL);
+    }
 }
 
 static void open_feed_menu(void) {
@@ -641,7 +659,7 @@ static void open_visit_menu(void) {
     add_btn(ov, "皮卡丘的家",   243, 138, 145, 64, 0xCA8A04, cb_visit, (void *)LOC_HOME_PIKACHU);
     add_btn(ov, "華藍道館",    78, 218, 145, 64, 0x0284C7, cb_visit, (void *)LOC_HOME_CERULEAN);
     add_btn(ov, "伊布花房",   243, 218, 145, 64, 0xDB2777, cb_visit, (void *)LOC_HOME_EEVEE);
-    add_btn(ov, "回波克比房間",        153, 376, 160, 44, 0xDC2626, on_close_btn, NULL);
+    add_btn(ov, "回波克比房間",        153, 376, 160, 44, 0xDC2626, on_go_home_btn, NULL);
 }
 
 static void open_buddy_bond_menu(void);
@@ -1248,6 +1266,13 @@ static void frame_tick_cb(lv_timer_t *timer) {
         lv_label_set_text(s_hud_pill, hbuf);
     }
 
+    /* Show obvious floating Home button whenever away from Togepi's room */
+    if (s_home_btn) {
+        bool show_home = (s_mode == MODE_PET && s_overlay == NULL && (s_loc != LOC_ROOM || s_bath));
+        if (show_home) lv_obj_clear_flag(s_home_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_home_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+
     /* Sync Watch AOD big-clock visibility */
     bool show_watch_ui = (s_mode == MODE_WATCH && s_overlay == NULL);
     if (s_watch_time_lbl) {
@@ -1260,6 +1285,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
             lv_obj_add_flag(s_watch_time_lbl, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(s_watch_date_lbl, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(s_watch_info_lbl, LV_OBJ_FLAG_HIDDEN);
+
             if (s_hud_pill) lv_obj_clear_flag(s_hud_pill, LV_OBJ_FLAG_HIDDEN);
         }
     }
@@ -1674,6 +1700,22 @@ void app_main(void) {
     lv_obj_set_style_text_font(s_watch_info_lbl, &togepi_font_tc_16, 0);
     lv_obj_align(s_watch_info_lbl, LV_ALIGN_CENTER, 0, 14);
     lv_obj_add_flag(s_watch_info_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    /* Obvious Floating Return-to-Room Button (visible when visiting friends / Poké Center / bath) */
+    s_home_btn = lv_btn_create(scr);
+    lv_obj_set_size(s_home_btn, 136, 40);
+    lv_obj_align(s_home_btn, LV_ALIGN_BOTTOM_MID, 0, -18);
+    lv_obj_set_style_bg_color(s_home_btn, lv_color_hex(0xDC2626), 0);
+    lv_obj_set_style_border_color(s_home_btn, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_width(s_home_btn, 2, 0);
+    lv_obj_set_style_radius(s_home_btn, 20, 0);
+    lv_obj_add_event_cb(s_home_btn, on_go_home_btn, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *hb_lbl = lv_label_create(s_home_btn);
+    lv_label_set_text(hb_lbl, "回房間");
+    lv_obj_set_style_text_color(hb_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(hb_lbl, &togepi_font_tc_16, 0);
+    lv_obj_center(hb_lbl);
+    lv_obj_add_flag(s_home_btn, LV_OBJ_FLAG_HIDDEN);
 
     /* Bottom Toast Pill (round-screen safe wrap & position) */
     s_toast_lbl = lv_label_create(scr);
