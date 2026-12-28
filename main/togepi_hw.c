@@ -171,7 +171,7 @@ static bool display_start(void) {
     lv_display_add_event_cb(disp, rounder_cb, LV_EVENT_INVALIDATE_AREA, NULL);
 
     bsp_display_cfg_t tcfg = {
-        .touch_flags = { .swap_xy = 0, .mirror_x = 0, .mirror_y = 0 },
+        .touch_flags = { .swap_xy = 0, .mirror_x = 1, .mirror_y = 1 },
     };
     if (bsp_touch_new(&tcfg, &s_touch) == ESP_OK) {
         esp_lv_adapter_touch_config_t tch = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_touch);
@@ -509,13 +509,13 @@ static void cloud_sync_task(void *arg) {
             char body[150] = {0};
             int r = esp_http_client_read(client, body, sizeof(body) - 1);
             if (r > 0) {
-                snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Google Sync OK: %.130s", body);
+                snprintf(s_cloud_reply, sizeof(s_cloud_reply), "雲端同步成功：%.120s", body);
             } else {
-                snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Google Sync OK! Calendar, Gmail & Tasks updated.");
+                snprintf(s_cloud_reply, sizeof(s_cloud_reply), "雲端同步成功！日曆、Gmail 與待辦已更新。");
             }
             esp_http_client_close(client);
         } else {
-            snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Sync retry pending (IP %s)", s_ip_addr);
+            snprintf(s_cloud_reply, sizeof(s_cloud_reply), "等待重新同步 (IP %s)", s_ip_addr);
         }
         esp_http_client_cleanup(client);
     }
@@ -646,7 +646,7 @@ void togepi_hw_start_wifi_portal(void) {
         httpd_register_uri_handler(srv, &u_get);
         httpd_register_uri_handler(srv, &u_post);
     }
-    snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Wi-Fi AP 'TogepiOS-175C' + iPhone BLE ANCS ready! Open 192.168.4.1");
+    snprintf(s_cloud_reply, sizeof(s_cloud_reply), "Wi-Fi 熱點 TogepiOS-175C 已啟動！手機連線後開 192.168.4.1");
 }
 
 void togepi_hw_sync_cloud_async(void) {
