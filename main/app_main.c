@@ -31,7 +31,7 @@
 #include "togepi_cloud.h"
 #include "togepi_ancs.h"
 
-#define APP_VERSION "2.2"
+#define APP_VERSION "2.3"
 
 LV_FONT_DECLARE(togepi_font_tc_16);
 LV_FONT_DECLARE(togepi_font_tc_20);
@@ -1680,10 +1680,12 @@ static void open_timer_menu(void) {
 static void portal_refresh(void) {
     hw_status_t st;
     togepi_hw_get_status(&st);
-    char b[260];
-    if (st.wifi_connected) snprintf(b, sizeof(b), "已連上網路！\n設定頁網址：\n%s", st.ip_addr);
-    else if (st.portal_on) snprintf(b, sizeof(b), "1. 手機 Wi-Fi 選\nTogepiOS-175C\n2. 瀏覽器開\n192.168.4.1\n%s", st.wifi_saved ? "正在連線已儲存的網路…" : "等待設定中…");
+    char b[300];
+    if (st.wifi_connected && !st.portal_on) snprintf(b, sizeof(b), "已連上 %s\n設定頁網址：\n%s", st.wifi_name, st.ip_addr);
+    else if (st.wifi_connected) snprintf(b, sizeof(b), "已連上 %s\n要改設定：手機連\nTogepiOS-175C\n再開 192.168.4.1", st.wifi_name);
+    else if (st.portal_on) snprintf(b, sizeof(b), "1. 手機 Wi-Fi 選\nTogepiOS-175C\n2. 瀏覽器開\n192.168.4.1\n%s", st.wifi_saved ? "正在尋找記住的 Wi-Fi…" : "等待設定中…");
     else snprintf(b, sizeof(b), "熱點開啟中…");
+    lv_obj_set_style_text_font(s_live_lbl, pick_font(b), 0);
     lv_label_set_text(s_live_lbl, b);
 }
 

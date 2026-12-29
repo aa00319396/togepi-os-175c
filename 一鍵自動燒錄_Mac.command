@@ -3,7 +3,7 @@ cd "$(dirname "$0")" || exit 1
 URL="https://aa00319396.github.io/togepi-os-175c/"
 finish() { echo; read -r -p "按 Enter 關閉..."; exit "$1"; }
 echo "=============================================="
-echo "  TogepiOS v2.2 一鍵燒錄（macOS）"
+echo "  TogepiOS v2.3 一鍵燒錄（macOS）"
 echo "=============================================="
 if [ ! -f firmware/togepi_os.bin ]; then
   echo "找不到 firmware 資料夾，請下載完整的一鍵燒錄包：$URL"; finish 1

@@ -16,6 +16,8 @@ ninja -C "$OUT/sim" >"$OUT/build.log" 2>&1 || { grep -E "error" "$OUT/build.log"
 gcc -g -Wall -I"$FW/tests/voice/st" -I"$FW/main" -I"$LVGL" -I"$FW/tests/simulator" -DLV_CONF_INCLUDE_SIMPLE \
   "$FW/tests/voice/tv.c" -o "$OUT/voice" -lm 2>"$OUT/voice_build.log"
 "$OUT/voice" > "$OUT/voice.log"
+gcc -g -Wall -Werror -fsanitize=address,undefined -I"$FW/main" "$FW/tests/nets/test_nets.c" "$FW/main/togepi_nets.c" -o "$OUT/nets"
+"$OUT/nets" > "$OUT/nets.log"
 node "$FW/tests/test_bridge.js" "$FW/cloud_bridge/google_apps_script_bridge.gs" > "$OUT/bridge.log"
 for f in app_main togepi_gfx; do   # same strictness as ESP-IDF
   gcc -O2 -c -Wall -Werror=all -Wno-unused-value -I"$FW/tests/simulator/stub" -I"$FW/main" -I"$FW/tests/simulator" \
@@ -23,5 +25,6 @@ for f in app_main togepi_gfx; do   # same strictness as ESP-IDF
 done
 echo "simulator: $(grep -c PASS "$OUT/sim.log") pass, $(grep -c 'FAIL' "$OUT/sim.log" || true) fail"
 echo "voice:     $(grep -c PASS "$OUT/voice.log") pass, $(grep -c 'FAIL' "$OUT/voice.log" || true) fail"
+echo "wifi list: $(grep -c PASS "$OUT/nets.log") pass, $(grep -c FAIL "$OUT/nets.log" || true) fail"
 echo "screenshots: $OUT/shots/*.ppm"
-! grep -h FAIL "$OUT/sim.log" "$OUT/voice.log"
+! grep -h FAIL "$OUT/sim.log" "$OUT/voice.log" "$OUT/nets.log"

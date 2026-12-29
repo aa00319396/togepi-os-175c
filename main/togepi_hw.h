@@ -25,6 +25,7 @@ typedef struct {
     bool usb_plugged;
     bool wifi_connected;
     bool wifi_saved;
+    char wifi_name[33];     /* in use, or being tried */
     bool portal_on;
     bool ble_connected;
     bool charging;

@@ -12,6 +12,7 @@
 #include "togepi_hw.h"
 #include "togepi_cloud.h"
 #include "togepi_ancs.h"
+#include "togepi_nets.h"
 #include "assets_manifest.h"
 
 #include <stdio.h>
@@ -461,7 +462,9 @@ bool togepi_hw_is_muted(void) { return s_muted; }
 static bool s_has_sta_ssid = false;
 static bool s_ap_on = false;
 static bool s_wifi_inited = false;
-static int  s_retry = 0;
+static int  s_retry = 0;             /* failed attempts since the last success */
+static nets_t s_nets;
+static int  s_net_idx = 0;           /* the network in use or being tried */
 static esp_timer_handle_t s_retry_timer = NULL;
 static esp_timer_handle_t s_portal_timer = NULL;
 static httpd_handle_t s_httpd = NULL;
@@ -491,17 +494,47 @@ static void url_decode_field(const char *src, const char *key, char *out, size_t
     out[j] = '\0';
 }
 
-static bool load_wifi_creds(char *ssid33, char *pass65) {
-    char ssid[33] = {0}, pass[65] = {0};
-    size_t sl = sizeof(ssid), pl = sizeof(pass);
+static bool nets_load(void) {
+    nets_t l;
+    memset(&l, 0, sizeof(l));
     nvs_handle_t h;
-    if (nvs_open("togepi_net", NVS_READONLY, &h) != ESP_OK) return false;
-    bool ok = nvs_get_str(h, "ssid", ssid, &sl) == ESP_OK && ssid[0];
-    if (ok) nvs_get_str(h, "pass", pass, &pl);
+    if (nvs_open("togepi_net", NVS_READONLY, &h) == ESP_OK) {
+        size_t sz = sizeof(l);
+        if (nvs_get_blob(h, "nets", &l, &sz) != ESP_OK || sz != sizeof(l)) {
+            /* Before v2.3 there was a single network */
+            memset(&l, 0, sizeof(l));
+            char ssid[33] = {0}, pass[65] = {0};
+            size_t sl = sizeof(ssid), pl = sizeof(pass);
+            if (nvs_get_str(h, "ssid", ssid, &sl) == ESP_OK && ssid[0]) {
+                if (nvs_get_str(h, "pass", pass, &pl) != ESP_OK) pass[0] = '\0';
+                nets_add(&l, ssid, pass);
+            }
+        }
+        nvs_close(h);
+    }
+    nets_sanitize(&l);
+    s_nets = l;
+    if (s_net_idx >= l.count) s_net_idx = 0;
+    return l.count > 0;
+}
+
+static bool nets_store(const nets_t *l) {
+    nvs_handle_t h;
+    if (nvs_open("togepi_net", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_blob(h, "nets", l, sizeof(*l)) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
-    if (ssid33) memcpy(ssid33, ssid, sizeof(ssid));
-    if (pass65) memcpy(pass65, pass, sizeof(pass));
     return ok;
+}
+
+static void sta_config_apply(void) {
+    if (s_nets.count <= 0) return;
+    const net_t *n = &s_nets.n[s_net_idx < s_nets.count ? s_net_idx : 0];
+    wifi_config_t c = {0};
+    memcpy(c.sta.ssid, n->ssid, strnlen(n->ssid, sizeof(c.sta.ssid)));
+    memcpy(c.sta.password, n->pass, strnlen(n->pass, sizeof(c.sta.password)));
+    c.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    c.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    esp_wifi_set_config(WIFI_IF_STA, &c);
 }
 
 static void retry_timer_cb(void *arg) {
@@ -513,6 +546,7 @@ static void retry_timer_cb(void *arg) {
         esp_timer_start_once(s_retry_timer, 15000000ULL);
         return;
     }
+    sta_config_apply();
     esp_wifi_connect();
 }
 
@@ -525,14 +559,16 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         if (s_has_sta_ssid) esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        bool was_up = s_wifi_up;
         s_wifi_up = false;
         snprintf(s_ip_addr, sizeof(s_ip_addr), s_ap_on ? "192.168.4.1" : "Offline");
         if (s_has_sta_ssid) {
-            static const uint16_t WAIT_S[6] = { 2, 5, 15, 30, 60, 180 };
-            int k = s_retry < 5 ? s_retry : 5;
-            s_retry++;
+            /* Lost a working connection: same network first. Failed to connect: try the next one. */
+            if (!was_up) s_retry++;
+            int wait_s = 1;
+            s_net_idx = nets_next(s_nets.count, s_net_idx, s_retry, &wait_s);
             esp_timer_stop(s_retry_timer);
-            esp_timer_start_once(s_retry_timer, (uint64_t)WAIT_S[k] * 1000000ULL);
+            esp_timer_start_once(s_retry_timer, (uint64_t)wait_s * 1000000ULL);
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
@@ -560,14 +596,16 @@ static esp_err_t portal_get_handler(httpd_req_t *req) {
         "<title>TogepiOS 設定</title><style>body{font-family:-apple-system,'Noto Sans TC',sans-serif;background:#0f172a;color:#f1f5f9;max-width:480px;margin:auto;padding:22px;line-height:1.6}"
         "label{display:block;margin-top:14px;font-weight:600}small{color:#94a3b8}"
         "input,button{width:100%;box-sizing:border-box;padding:13px;margin-top:6px;border-radius:12px;border:1px solid #475569;font-size:16px;background:#1e293b;color:#fff}"
-        "button{background:#dc2626;border:0;font-weight:700;margin-top:22px}</style></head><body><h2>TogepiOS 設定</h2><p>";
+        "button{background:#dc2626;border:0;font-weight:700;margin-top:22px}"
+        ".net{display:flex;align-items:center;gap:10px;background:#1e293b;border-radius:12px;padding:8px 14px;margin-top:8px}.net span{flex:1;overflow-wrap:anywhere}"
+        ".net form{margin:0}.net button{width:auto;margin:0;padding:9px 16px;background:#475569}</style></head><body><h2>TogepiOS 設定</h2><p>";
     static const char FORM[] =
         "</p><form method='POST' action='/save'>"
-        "<label>Wi-Fi 名稱<input name='ssid' maxlength='32' placeholder='家用 Wi-Fi 或手機熱點（2.4GHz）'></label>"
+        "<label>新增 Wi-Fi 名稱<input name='ssid' maxlength='32' placeholder='家用 Wi-Fi 或手機熱點（2.4GHz）'></label>"
         "<label>Wi-Fi 密碼<input name='pass' type='password' maxlength='64'></label>"
         "<label>Google 雲端橋接網址<input name='url' maxlength='239' placeholder='https://script.google.com/macros/s/.../exec'></label>"
         "<label>橋接密碼（DEVICE_SECRET）<input name='secret' type='password' maxlength='63'></label>"
-        "<small>留空的欄位會保留原本的設定。</small>"
+        "<small>最多記住 4 組 Wi-Fi，會自動連上找得到的那一組。留空的欄位會保留原本的設定。</small>"
         "<button type='submit'>儲存並連線</button></form></body></html>";
     char st[96];
     snprintf(st, sizeof(st), "目前狀態：%s %s", s_wifi_up ? "已連上網路" : s_has_sta_ssid ? "尚未連上已儲存的 Wi-Fi" : "尚未設定 Wi-Fi",
@@ -575,6 +613,15 @@ static esp_err_t portal_get_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_send_chunk(req, HEAD, HTTPD_RESP_USE_STRLEN);
     httpd_resp_send_chunk(req, st, HTTPD_RESP_USE_STRLEN);
+    if (s_nets.count > 0) httpd_resp_send_chunk(req, "</p><b>已記住的 Wi-Fi</b>", HTTPD_RESP_USE_STRLEN);
+    for (int i = 0; i < s_nets.count; i++) {
+        char name[200], row[420];
+        nets_html_escape(name, sizeof(name), s_nets.n[i].ssid);
+        snprintf(row, sizeof(row), "<div class='net'><span>%s%s</span><form method='POST' action='/forget'><button name='i' value='%d'>刪除</button></form></div>",
+                 name, s_wifi_up && i == s_net_idx ? "（使用中）" : "", i);
+        httpd_resp_send_chunk(req, row, HTTPD_RESP_USE_STRLEN);
+    }
+    httpd_resp_send_chunk(req, "<p>", HTTPD_RESP_USE_STRLEN);
     httpd_resp_send_chunk(req, FORM, HTTPD_RESP_USE_STRLEN);
     return httpd_resp_send_chunk(req, NULL, 0);
 }
@@ -591,23 +638,24 @@ static esp_err_t portal_post_handler(httpd_req_t *req) {
         if (r <= 0) { free(buf); return ESP_FAIL; }
         got += r;
     }
-    static const struct { const char *key; size_t cap; } F[3] = { {"url", 240}, {"secret", 64}, {"ssid", 33} };
-    char val[240];
+    static const struct { const char *key; size_t cap; } F[2] = { {"url", 240}, {"secret", 64} };
+    char val[240], pass[65];
     bool new_ssid = false;
     nvs_handle_t h;
     if (nvs_open("togepi_net", NVS_READWRITE, &h) == ESP_OK) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 2; i++) {
             url_decode_field(buf, F[i].key, val, F[i].cap);
-            if (!val[0]) continue;
-            nvs_set_str(h, F[i].key, val);
-            if (i == 2) {
-                new_ssid = true;
-                url_decode_field(buf, "pass", val, 65);
-                nvs_set_str(h, "pass", val);
-            }
+            if (val[0]) nvs_set_str(h, F[i].key, val);
         }
         nvs_commit(h);
         nvs_close(h);
+    }
+    url_decode_field(buf, "ssid", val, 33);
+    url_decode_field(buf, "pass", pass, sizeof(pass));
+    if (val[0]) {
+        nets_t l = s_nets;
+        nets_add(&l, val, pass);
+        new_ssid = nets_store(&l);          /* the worker reloads the list */
     }
     free(buf);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
@@ -616,6 +664,27 @@ static esp_err_t portal_post_handler(httpd_req_t *req) {
                             "<h2>已儲存！</h2>裝置正在連線，連上後熱點會自動關閉。請看裝置螢幕的狀態。");
     togepi_cloud_post(new_ssid ? CLOUD_JOB_APPLY_WIFI : CLOUD_JOB_SYNC);
     return ESP_OK;
+}
+
+static esp_err_t portal_forget_handler(httpd_req_t *req) {
+    char buf[32] = {0}, val[8];
+    int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
+    if (len > 0) {
+        url_decode_field(buf, "i", val, sizeof(val));
+        nets_t l = s_nets;
+        if (val[0] >= '0' && val[0] <= '9' && nets_remove(&l, atoi(val)) && nets_store(&l)) {
+            /* The current connection stays up; only the list changes */
+            char now[33];
+            snprintf(now, sizeof(now), "%s", s_nets.count ? s_nets.n[s_net_idx].ssid : "");
+            s_nets = l;
+            s_net_idx = 0;
+            for (int i = 0; i < l.count; i++) if (strcmp(l.n[i].ssid, now) == 0) s_net_idx = i;
+            s_has_sta_ssid = l.count > 0;
+        }
+    }
+    httpd_resp_set_status(req, "303 See Other");
+    httpd_resp_set_hdr(req, "Location", "/");
+    return httpd_resp_send(req, NULL, 0);
 }
 
 static void wifi_stack_init(void) {
@@ -634,17 +703,6 @@ static void wifi_stack_init(void) {
     const esp_timer_create_args_t pt = { .callback = portal_timer_cb, .name = "portal_off" };
     esp_timer_create(&rt, &s_retry_timer);
     esp_timer_create(&pt, &s_portal_timer);
-}
-
-static void sta_config_from_nvs(void) {
-    wifi_config_t c = {0};
-    char ssid[33] = {0}, pass[65] = {0};
-    if (!load_wifi_creds(ssid, pass)) return;
-    memcpy(c.sta.ssid, ssid, strnlen(ssid, sizeof(c.sta.ssid)));
-    memcpy(c.sta.password, pass, strnlen(pass, sizeof(c.sta.password)));
-    c.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-    c.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    esp_wifi_set_config(WIFI_IF_STA, &c);
 }
 
 static void ap_config(void) {
@@ -672,6 +730,8 @@ static void httpd_ensure(void) {
     httpd_uri_t u_post = { .uri = "/save", .method = HTTP_POST, .handler = portal_post_handler };
     httpd_register_uri_handler(s_httpd, &u_get);
     httpd_register_uri_handler(s_httpd, &u_post);
+    httpd_uri_t u_del = { .uri = "/forget", .method = HTTP_POST, .handler = portal_forget_handler };
+    httpd_register_uri_handler(s_httpd, &u_del);
 }
 
 /* Boot: join the saved network quietly, without opening a hotspot */
@@ -679,7 +739,7 @@ void togepi_hw_wifi_boot(void) {
     if (!s_has_sta_ssid) return;
     wifi_stack_init();
     esp_wifi_set_mode(WIFI_MODE_STA);
-    sta_config_from_nvs();
+    sta_config_apply();
     esp_wifi_start();
 }
 
@@ -707,14 +767,21 @@ void togepi_hw_start_wifi_portal(void) {
 
 /* The setup page saved a new network */
 void togepi_hw_apply_wifi_creds(void) {
-    if (!load_wifi_creds(NULL, NULL)) return;
     vTaskDelay(pdMS_TO_TICKS(1200));   /* let the "saved" page reach the phone first */
     wifi_stack_init();
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     s_retry = 0;
-    if (s_has_sta_ssid) esp_wifi_disconnect();
+    esp_timer_stop(s_retry_timer);
+    bool had = s_has_sta_ssid;
+    if (!nets_load()) return;
+    s_net_idx = 0;                         /* newest first */
+    if (had) {
+        s_has_sta_ssid = false;            /* this disconnect is on purpose: no automatic retry */
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
     esp_wifi_set_mode(s_ap_on ? WIFI_MODE_APSTA : WIFI_MODE_STA);
-    sta_config_from_nvs();
+    sta_config_apply();
     s_has_sta_ssid = true;
     esp_wifi_start();
     esp_wifi_connect();
@@ -742,6 +809,7 @@ void togepi_hw_wifi_kick(void) {
     if (s_has_sta_ssid && s_wifi_inited && !s_wifi_up) {
         s_retry = 0;
         esp_timer_stop(s_retry_timer);
+        sta_config_apply();
         esp_wifi_connect();
     }
 }
@@ -761,6 +829,7 @@ void togepi_hw_get_status(hw_status_t *out) {
     out->charging = s_charging;
     out->portal_on = s_ap_on;
     out->wifi_saved = s_has_sta_ssid;
+    snprintf(out->wifi_name, sizeof(out->wifi_name), "%s", s_nets.count ? s_nets.n[s_net_idx < s_nets.count ? s_net_idx : 0].ssid : "");
     out->screen_on = s_disp_on;
     out->brightness = s_bright;
     out->tilt_x = s_tilt_x;
@@ -902,7 +971,7 @@ bool togepi_hw_init(void) {
     rtc_init_and_load();
     togepi_cloud_init();
 
-    s_has_sta_ssid = load_wifi_creds(NULL, NULL);
+    s_has_sta_ssid = nets_load();
     togepi_cloud_post(CLOUD_JOB_BOOT);   /* Wi-Fi + Bluetooth come up in the background */
 
     xTaskCreate(hw_poll_task, "hw_poll", 4096, NULL, 4, NULL);
