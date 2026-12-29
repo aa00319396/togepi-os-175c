@@ -346,14 +346,14 @@ void tgfx_fill_rect_alpha(int x, int y, int w, int h, uint8_t r, uint8_t g, uint
 
 /* Menu icon: one cell of a sheet scaled to px * px, kept for the lifetime of the app */
 const lv_image_dsc_t *tgfx_icon(const char *key, int cell, int px) {
-    static struct { char id[28]; lv_image_dsc_t dsc; } icons[24];
+    static struct { char id[28]; lv_image_dsc_t dsc; } icons[32];
     static int count = 0;
     char id[28];
     snprintf(id, sizeof(id), "%s/%d/%d", key, cell, px);
     for (int i = 0; i < count; i++) if (strcmp(icons[i].id, id) == 0) return &icons[i].dsc;
     const sprite_sheet_meta_t *m = find_meta(key);
     cached_sheet_t *sh = load_sheet(key);
-    if (count >= 24 || !m || !sh || !sh->alpha || cell < 0 || cell >= m->cell_count) return NULL;
+    if (count >= 32 || !m || !sh || !sh->alpha || cell < 0 || cell >= m->cell_count) return NULL;
     uint8_t *buf = heap_caps_malloc(px * px * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) return NULL;
     uint16_t *rgb = (uint16_t *)buf;
@@ -385,4 +385,62 @@ const lv_image_dsc_t *tgfx_icon(const char *key, int cell, int px) {
     snprintf(icons[count].id, sizeof(icons[count].id), "%s", id);
     count++;
     return d;
+}
+
+void tgfx_draw_icon(const lv_image_dsc_t *icon, int cx, int cy) {
+    if (!s_fb || !icon) return;
+    int w = icon->header.w, h = icon->header.h, x0 = cx - w / 2, y0 = cy - h / 2;
+    const uint16_t *rgb = (const uint16_t *)icon->data;
+    const uint8_t *al = icon->data + w * h * 2;
+    for (int y = 0; y < h; y++) {
+        int py = y0 + y;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (int x = 0; x < w; x++) {
+            int px = x0 + x;
+            if (px < 0 || px >= SCREEN_W) continue;
+            uint16_t *d = &s_fb[py * SCREEN_W + px];
+            *d = blend565(*d, rgb[y * w + x], al[y * w + x]);
+        }
+    }
+}
+
+void tgfx_fill_circle(int cx, int cy, int radius, uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) {
+    if (!s_fb || radius <= 0) return;
+    uint16_t col = tgfx_rgb565(r, g, b);
+    for (int y = -radius; y <= radius; y++) {
+        int py = cy + y;
+        if (py < 0 || py >= SCREEN_H) continue;
+        float half = sqrtf((radius + 0.5f) * (radius + 0.5f) - (float)(y * y));
+        int full = (int)half;
+        uint8_t edge = (uint8_t)((half - full) * alpha);        /* soft outline */
+        uint16_t *row = &s_fb[py * SCREEN_W];
+        for (int x = -full; x <= full; x++) {
+            int px = cx + x;
+            if (px >= 0 && px < SCREEN_W) row[px] = blend565(row[px], col, alpha);
+        }
+        int l = cx - full - 1, q = cx + full + 1;
+        if (l >= 0 && l < SCREEN_W) row[l] = blend565(row[l], col, edge);
+        if (q >= 0 && q < SCREEN_W) row[q] = blend565(row[q], col, edge);
+    }
+}
+
+/* Five-pointed star, tested per pixel against its outline */
+void tgfx_fill_star(int cx, int cy, int radius, uint8_t r, uint8_t g, uint8_t b) {
+    if (!s_fb || radius <= 0) return;
+    uint16_t col = tgfx_rgb565(r, g, b);
+    float vx[10], vy[10];
+    for (int i = 0; i < 10; i++) {
+        float a = -1.5708f + i * 0.62832f, d = (i & 1) ? radius * 0.48f : (float)radius;
+        vx[i] = cosf(a) * d;
+        vy[i] = sinf(a) * d;
+    }
+    for (int y = -radius; y <= radius; y++) {
+        for (int x = -radius; x <= radius; x++) {
+            bool in = false;
+            for (int i = 0, j = 9; i < 10; j = i++)
+                if ((vy[i] > y) != (vy[j] > y) && x < (vx[j] - vx[i]) * (y - vy[i]) / (vy[j] - vy[i]) + vx[i]) in = !in;
+            int px = cx + x, py = cy + y;
+            if (in && px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) s_fb[py * SCREEN_W + px] = col;
+        }
+    }
 }

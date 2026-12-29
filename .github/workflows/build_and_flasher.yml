@@ -49,8 +49,8 @@ jobs:
           cp build/assets.bin                          docs/assets.bin
           cat > docs/manifest.json <<'JSON'
           {
-            "name": "TogepiOS v1.9 (Waveshare 1.75C)",
-            "version": "1.9.0",
+            "name": "TogepiOS v2.0 (Waveshare 1.75C)",
+            "version": "2.0.0",
             "new_install_prompt_erase": true,
             "builds": [
               {

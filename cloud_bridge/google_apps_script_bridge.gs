@@ -245,7 +245,7 @@ const VOICE_COMMANDS = [
   'bath：洗澡', 'heal：帶去寶可夢中心治療', 'play_ball：丟球玩', 'praise：稱讚牠',
   'sleep：讓牠去睡覺', 'wake：叫牠起床',
   'visit：拜訪朋友，arg = marill 或 pikachu 或 gym 或 eevee', 'room：回房間',
-  'game：玩小遊戲，arg = berry 或 guess 或 bubble',
+  'game：玩小遊戲，arg = berry(接樹果) 或 guess(左右猜) 或 bubble(泡泡) 或 memory(燈光記憶) 或 marble(星星彈珠)',
   'timer：倒數計時，arg = "秒數|名稱"，例如 "300|泡麵"', 'cancel_timer：取消計時',
   'flashlight：手電筒', 'clock：時鐘畫面', 'agenda：打開今日行程畫面',
   'volume：音量，arg = 0 到 100 或 up 或 down', 'brightness：亮度，arg = 10 到 100 或 up 或 down',
