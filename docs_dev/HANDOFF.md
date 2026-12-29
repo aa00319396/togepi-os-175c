@@ -1,4 +1,4 @@
-# TogepiOS v2.1 交接文件
+# TogepiOS v2.2 交接文件
 
 交接日期：2026-12-29｜取代舊的 v1.8 交接文件
 
@@ -6,8 +6,8 @@
 - 倉庫：https://github.com/aa00319396/togepi-os-175c （`main`）
 - 一鍵燒錄頁：https://aa00319396.github.io/togepi-os-175c/
 - 推上 `main` 會自動編譯並更新燒錄頁，約 5 分鐘。
-- v2.1 已由 GitHub Actions 編譯成功，韌體 3.1 MB（程式分區 6 MB）。
-- **還沒在實機測過。** 只通過電腦模擬 69 項、語音流程 15 項，以及 4000 次隨機操作。
+- v2.2 已由 GitHub Actions 編譯成功，韌體 3.1 MB（程式分區 6 MB）。
+- **還沒在實機測過。** 只通過電腦模擬 71 項、語音流程 15 項，以及 4000 次隨機操作。
 
 ### 尚待實機確認
 1. 手機能否搜到 `TogepiOS-175C` 熱點，存檔後能否連上家用 Wi-Fi
@@ -25,7 +25,7 @@ Waveshare ESP32-S3-Touch-AMOLED-1.75C：CO5300 466×466 圓形螢幕、CST9217 �
 |---|---|
 | `main/app_main.c` | 主迴圈 `frame_tick_cb`、所有畫面與選單、寵物邏輯、小遊戲、任務與成就 |
 | `main/togepi_hw.c/.h` | 螢幕、觸控、按鍵、電源、RTC、喇叭、麥克風、計步、Wi-Fi 與設定頁 |
-| `main/togepi_cloud.c/.h` | 背景工作：語音助手、行程同步、錄音、分貝計 |
+| `main/togepi_cloud.c/.h` | 背景工作：語音助手、行程同步 |
 | `main/togepi_ancs.c/.h` | iPhone 藍牙通知 |
 | `main/togepi_gfx.c/.h` | 軟體繪圖、素材快取、圖示與圓形 |
 | `main/togepi_font_tc_16.c` / `_20.c` | 19px（5,761 字）/ 24px 繁中字型 |
@@ -67,4 +67,3 @@ Waveshare ESP32-S3-Touch-AMOLED-1.75C：CO5300 466×466 圓形螢幕、CST9217 �
 ## 6. 已知限制
 - 提示文字出現時會蓋到「回房間」按鈕上緣（規範 8 的兩個位置互相重疊）。
 - 陀螺儀沒有使用。
-- 分貝數值為估計，未校正。

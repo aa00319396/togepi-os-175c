@@ -1,13 +1,13 @@
 # TogepiOS — 專案規則
 
-電子寵物韌體，硬體為 Waveshare ESP32-S3-Touch-AMOLED-1.75C（466×466 圓形螢幕）。ESP-IDF v5.5、LVGL 9.5、C 語言。目前版本 v2.1。
+電子寵物韌體，硬體為 Waveshare ESP32-S3-Touch-AMOLED-1.75C（466×466 圓形螢幕）。ESP-IDF v5.5、LVGL 9.5、C 語言。目前版本 v2.2。
 
 一律用台灣繁體中文回覆使用者。開工前先讀 `docs_dev/HANDOFF.md`。
 
 ## 檔案分工
 - `main/app_main.c`：畫面、選單、寵物邏輯、小遊戲。主迴圈是 `frame_tick_cb`，每 50 ms 一次。
 - `main/togepi_hw.c`：螢幕、按鍵、電源、時鐘晶片、音訊、感測器、Wi-Fi。
-- `main/togepi_cloud.c`：背景工作（語音助手、行程同步、錄音）。
+- `main/togepi_cloud.c`：背景工作（語音助手、行程同步）。
 - `main/togepi_ancs.c`：iPhone 藍牙通知。
 - `main/togepi_gfx.c`：軟體繪圖與素材快取。
 - `cloud_bridge/google_apps_script_bridge.gs`：雲端腳本，由使用者手動部署。

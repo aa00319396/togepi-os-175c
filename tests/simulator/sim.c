@@ -21,14 +21,14 @@ void togepi_hw_play_cry(const char*s){snprintf(lastcry,40,"%s",s);char p[80];snp
 void togepi_hw_set_muted(bool m){mut=m;} bool togepi_hw_is_muted(void){return mut;}
 hw_event_t togepi_hw_poll_event(void){if(!evn)return 0;hw_event_t e=evq[0];memmove(evq,evq+1,sizeof(evq)-sizeof(evq[0]));evn--;return e;}
 void togepi_hw_get_status(hw_status_t*o){*o=hs;} void togepi_hw_set_volume(int v){} int togepi_hw_get_volume(void){return 75;}
-void togepi_hw_play_voice_memo(void){} static float AX=30,AY=60;bool togepi_hw_get_accel_mg(float*a,float*b,float*c){*a=AX;*b=AY;*c=990;return true;}
-uint32_t togepi_hw_take_steps(void){uint32_t s=stp;stp=0;return s;} bool togepi_hw_compute_totp(uint32_t*c,uint32_t*s){*c=123456;*s=12;return true;}
+
+uint32_t togepi_hw_take_steps(void){uint32_t s=stp;stp=0;return s;}
 static ancs_note_t note;static bool hasnote; bool togepi_ancs_take(ancs_note_t*o){if(!hasnote)return false;*o=note;hasnote=false;return true;}
 static cloud_job_t lastjob=-1; void togepi_cloud_post(cloud_job_t j){lastjob=j;}
 static voice_info_t vi;static voice_cmd_t vc;static bool hasvc;static int vstarts;
 void togepi_voice_start(const char*c){memset(&vi,0,sizeof vi);vi.state=VOICE_LISTENING;vstarts++;printf("ctx: %s\n",c);} void togepi_voice_finish(void){vi.state=VOICE_THINKING;} void togepi_voice_cancel(void){vi.state=VOICE_IDLE;}
 void togepi_voice_get(voice_info_t*o){*o=vi;} bool togepi_voice_take_cmd(voice_cmd_t*o){if(!hasvc)return false;*o=vc;hasvc=false;return true;}
-static agenda_t ag; void togepi_agenda_get(agenda_t*o){*o=ag;} void togepi_db_meter_enable(bool o){} float togepi_db_meter_value(void){return 58;} static memo_state_t ms_;memo_state_t togepi_memo_state(void){return ms_;}
+static agenda_t ag; void togepi_agenda_get(agenda_t*o){*o=ag;}
 /* display */
 static uint16_t scr[466*466];static lv_point_t tp;static bool down;
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*p){int w=a->x2-a->x1+1;for(int y=a->y1;y<=a->y2;y++){memcpy(&scr[y*466+a->x1],p,w*2);p+=w*2;}lv_display_flush_ready(d);}
@@ -64,9 +64,11 @@ int main(void){setenv("TZ","CST-8",1);tzset();setvbuf(stdout,0,_IONBF,0);
  g.friendship=210;tap(310,297);CHECK(g.stage==2);run(1500);shot("13_stage2");
  g.lights_off=0;do_sleep();run(9000);shot("14_stage2_sleep");CHECK(s_in_bed);wake_pet();
  start_guess_game();shot("15_guess");key(HW_EVT_BOOT_SHORT);CHECK(s_mode==MODE_PET);
- start_berry_game();int64_t t0=now_ms();run(3000);shot("16_berry");while(s_mode==MODE_MINI_BERRY)run(100);int64_t el=now_ms()-t0;printf("berry %lld ms\n",(long long)el);CHECK(el>23500&&el<25500);CHECK(s_overlay);shot("16b_result");CHECK(g.best[0]>0||s_mg_score==0);tap(303,318);CHECK(!s_overlay);
- start_bubble_game();run(3500);shot("17_bubble");s_mode=MODE_PET;g.stage=1;
+ start_berry_game();int64_t t0=now_ms();run(600);shot("72_count");CHECK(s_mg_time==24.0f&&s_drop_cnt==0);s_mg_tx=300;run(5600);score_pop(2,300,300);shot("16_berry");while(s_mode==MODE_MINI_BERRY)run(100);int64_t el=now_ms()-t0;printf("berry %lld ms\n",(long long)el);CHECK(el>25500&&el<27800);CHECK(s_overlay);shot("16b_result");CHECK(g.best[0]>0||s_mg_score==0);tap(303,318);CHECK(!s_overlay);
+ start_bubble_game();run(5600);score_pop(3,190,200);shot("17_bubble");s_mode=MODE_PET;g.stage=1;
  ag=(agenda_t){.valid=true,.n_events=2,.n_mails=1,.n_tasks=2};strcpy(ag.status,"10:08 更新");strcpy(ag.events[0].when,"12/29 14:00");strcpy(ag.events[0].title,"五年級會議");ag.events[0].ts=sim_time(0)+4000;strcpy(ag.events[1].when,"12/30 09:00");strcpy(ag.events[1].title,"量販店採買與整理教室");ag.events[1].ts=sim_time(0)+90000;strcpy(ag.tasks[0],"批改作業");strcpy(ag.tasks[1],"繳電話費");strcpy(ag.mails[0].from,"教務處");strcpy(ag.mails[0].text,"期末成績請於週五前登錄完成");
+ {uint8_t os=g.eevee_everstone;(void)os;}
+ key(HW_EVT_BOOT_LONG);shot("03_os");tap(317,314);CHECK(s_overlay&&s_mode==MODE_PET);shot("71_from_os_settings");close_overlay();
  open_agenda();CHECK(lastjob==CLOUD_JOB_SYNC);shot("18_agenda");close_overlay();
  s_timer_end_ms=0;s_mode=MODE_WATCH;run(700);shot("19_watch");hs.usb_plugged=false;run(21000);CHECK(bright==25);tp=(lv_point_t){233,150};down=true;run(700);down=false;run(100);CHECK(s_voice_ui);key(HW_EVT_BOOT_SHORT);CHECK(!s_voice_ui);
  hs.usb_plugged=true;s_mode=MODE_PET;open_timer_menu();run(100);tap(125,197);run(300);shot("20_timer");close_overlay();run(61000);CHECK(s_overlay&&s_alarm_until_ms);shot("21_alarm");close_overlay();
@@ -77,7 +79,7 @@ int main(void){setenv("TZ","CST-8",1);tzset();setvbuf(stdout,0,_IONBF,0);
  s_loc=LOC_HOME_EEVEE;tap(233,428);CHECK(hs.screen_on);CHECK(s_loc==LOC_HOME_EEVEE);run(300);shot("25_visit");
  open_pet_dock();run(65000);CHECK(!hs.screen_on&&!s_overlay);key(HW_EVT_BOOT_SHORT);CHECK(hs.screen_on&&!s_overlay);
  s_loc=LOC_ROOM;open_shop_menu();shot("26_shop");open_buddy_bond_menu();shot("27_gift");uint8_t pf=g.items[2];g.eevee_sylveon=0;g.buddy_bond[2]=50;tap(155,134);CHECK(g.items[2]==pf-1&&g.buddy_bond[2]==65&&!g.eevee_sylveon);g.items[2]=3;tap(155,134);CHECK(g.eevee_sylveon&&s_loc==LOC_HOME_EEVEE);
- open_live_tool("水平儀",level_refresh);shot("28_level");open_pro_tools_menu();shot("29_tools");close_overlay();
+ 
  uint32_t cs=g.coins;stp=40;run(200);CHECK(g.steps_today==40&&g.coins==cs+2);
  key(HW_EVT_FACE_DOWN);CHECK(!hs.screen_on);key(HW_EVT_PWR_SHORT);CHECK(hs.screen_on);
 
@@ -95,9 +97,9 @@ int main(void){setenv("TZ","CST-8",1);tzset();setvbuf(stdout,0,_IONBF,0);
  /* every menu, for a visual check */
  if(s_overlay)close_overlay();hs.usb_plugged=true;screen_set(true);go_room();g.status=0;g.hunger=60;g.energy=70;g.stage=1;run(5000);
  open_feed_menu();shot("50_feed");open_play_menu();shot("51_play");open_visit_menu();shot("52_visit_menu");open_buddy_menu();shot("53_buddy");open_pet_dock();shot("54_dock");close_overlay();
- do_visit(LOC_HOME_CERULEAN);shot("55_misty");run(9000);do_visit(LOC_HOME_MARILL);shot("56_marill");do_visit(LOC_HOME_PIKACHU);shot("57_pika");go_room();do_dock(1);shot("58_bath");go_room();do_dock(2);shot("59_center");go_room();hide_dialog();
+ do_visit(LOC_HOME_CERULEAN);run(1500);shot("55_misty");run(9000);do_visit(LOC_HOME_MARILL);run(60);shot("73_iris");run(700);shot("56_marill");do_visit(LOC_HOME_PIKACHU);run(5000);shot("57_pika");go_room();do_dock(1);shot("58_bath");go_room();do_dock(2);shot("59_center");go_room();hide_dialog();
  start_game(1);shot("60_guess");tap(120,360);CHECK(s_mg_phase==1);shot("61_guess_rev");s_mode=MODE_PET;go_room();g.stage=3;open_status_menu();tap(310,297);shot("62_adopt");close_overlay();g.stage=1;
- g.items[2]=0;open_buddy_bond_menu();tap(155,134);shot("63_toast_menu");close_overlay();open_live_tool("環境分貝計",db_refresh);shot("64_db");open_live_tool("兩步驟驗證碼",totp_refresh);shot("65_totp");close_overlay();
+ g.items[2]=0;open_buddy_bond_menu();tap(155,134);shot("63_toast_menu");close_overlay();
  open_voice();vi.state=VOICE_ERROR;strcpy(vi.reply,"還沒有設定 Google 雲端橋接網址。請到「系統設定」開啟熱點，用手機填入。");shot("66_voice_err");close_overlay();
  show_alert("行程提醒","量販店採買與整理教室","再 10 分鐘開始","rotom");shot("67_alert");close_overlay();
  g.status=2;g.poops=3;g.hunger=10;g.clean=10;run(3000);shot("68_sick");g.status=0;g.poops=0;g.hunger=g.clean=90;g.lights_off=1;s_in_bed=true;s_px=ROOM_BED_X;s_py=ROOM_BED_Y;shot("69_night");wake_pet();

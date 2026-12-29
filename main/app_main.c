@@ -31,7 +31,7 @@
 #include "togepi_cloud.h"
 #include "togepi_ancs.h"
 
-#define APP_VERSION "2.1"
+#define APP_VERSION "2.2"
 
 LV_FONT_DECLARE(togepi_font_tc_16);
 LV_FONT_DECLARE(togepi_font_tc_20);
@@ -66,9 +66,9 @@ typedef struct {
     uint8_t  happy;         /* 0..100 */
     uint8_t  clean;         /* 0..100 */
     uint8_t  energy;        /* 0..100 */
-    uint8_t  discipline;    /* 0..100 */
+    uint8_t  discipline;    /* no longer used; kept so old saves still load */
     uint8_t  friendship;    /* 0..255 */
-    uint16_t weight_dg;     /* 15 = 1.5kg */
+    uint16_t weight_dg;     /* no longer used */
     uint16_t level;
     uint32_t coins;
     uint32_t steps;
@@ -78,15 +78,15 @@ typedef struct {
     uint8_t  status;        /* 0=normal, 1=dirty, 2=sick */
     uint8_t  fav_found;
     uint8_t  lights_off;
-    uint8_t  everstone;
+    uint8_t  everstone;     /* no longer used */
     uint8_t  soothe_bell;
     uint16_t sleep_sec;     /* 45 / 15 / 0 */
     uint8_t  items[6];      /* 0:oran, 1:sitrus, 2:pokepuff, 3:potion, 4:shiny_stone, 5:rare_candy */
     uint8_t  buddy_bond[5]; /* 0..100: marill, pikachu, eevee, psyduck, staryu */
     uint8_t  eevee_sylveon; /* 0=Eevee, 1=Sylveon (+new Eevee!) */
-    uint8_t  eevee_everstone;
+    uint8_t  eevee_everstone;   /* no longer used */
     uint8_t  staryu_starmie;/* 0=Staryu, 1=Starmie */
-    uint8_t  staryu_everstone;
+    uint8_t  staryu_everstone;  /* no longer used */
     /* v1.9 fields: append only, so older saves keep loading */
     uint32_t steps_today;
     uint16_t steps_yday;    /* day of year steps_today belongs to */
@@ -192,6 +192,9 @@ static lv_obj_t *s_watch_next_lbl = NULL;
 static lv_obj_t *s_home_btn = NULL;
 static lv_obj_t *s_guess_l_lbl = NULL;
 static lv_obj_t *s_guess_r_lbl = NULL;
+static lv_obj_t *s_game_lbl = NULL;      /* score and time during a game */
+static lv_obj_t *s_count_lbl = NULL;     /* 3, 2, 1 */
+static lv_obj_t *s_pop_lbl = NULL;       /* +1 / -2 where it happened */
 static lv_obj_t *s_toast_lbl = NULL;
 static lv_obj_t *s_dlg_box = NULL;
 static lv_obj_t *s_dlg_title = NULL;
@@ -213,6 +216,12 @@ static char    s_timer_name[48] = "";
 static int64_t s_alarm_until_ms = 0, s_alarm_beep_ms = 0;
 static int64_t s_alert_close_ms = 0;          /* an unattended alert closes itself */
 static int64_t s_bed_ms = 0;                  /* when it fell asleep */
+static int64_t s_go_ms = 0;                   /* a timed game starts moving at this moment */
+static int64_t s_pop_ms = 0;
+static int     s_pop_x = 0, s_pop_y = 0;
+static uint8_t s_mg_hist[5];                  /* left/right game: 0 open, 1 right, 2 wrong */
+static int64_t s_iris_ms = 0;                 /* scene change: the picture opens from the centre */
+static int64_t s_gift_ms[8];                  /* friends hand out a present once per hour */
 static int64_t s_levelup_ms = 0, s_note_ms = 0;  /* queued messages */
 static char    s_note_txt[96];
 static int64_t s_praise_ms = -600000;
@@ -275,10 +284,6 @@ static void apply_settings(void) {
 /* ================= SMALL STATE HELPERS ================= */
 static const char *pet_name(void) { return g.stage == 2 ? "波克基古" : g.stage == 3 ? "波克基斯" : "波克比"; }
 static void add_item(int k, int n) { g.items[k] = (uint8_t)(g.items[k] + n > 99 ? 99 : g.items[k] + n); }
-static float pet_weight_kg(void) {
-    static const float BASE[4] = { 0, 0, 1.7f, 36.5f };   /* heavier after evolving */
-    return g.weight_dg / 10.0f + BASE[g.stage & 3];
-}
 /* Anything the owner asks for wakes a sleeping pet and turns the light on */
 static void wake_pet(void) {
     if (s_in_bed) { s_px = ROOM_BED_X + 48; s_py = ROOM_BED_Y + 8; s_ptx = 198; s_pty = 334; }
@@ -338,7 +343,7 @@ static bool boost_buddy_bond(int fid, int delta) {
         togepi_hw_play_cry("azurill");
         show_toast("好感達 80%！露力麗加入瑪力露了！", 3600);
         unlocked = true;
-    } else if (fid == 4 && !g.staryu_starmie && next >= 80 && !g.staryu_everstone) {
+    } else if (fid == 4 && !g.staryu_starmie && next >= 80) {
         g.staryu_starmie = 1;
         togepi_hw_play_cry("starmie");
         show_toast("海星星進化成寶石海星了！", 3600);
@@ -439,10 +444,11 @@ static void show_toast(const char *txt, int ms) {
     /* Default spot is y = -46. Step aside only for whatever is drawn there right now. */
     lv_obj_set_style_bg_opa(s_toast_lbl, s_overlay ? LV_OPA_COVER : LV_OPA_80, 0);
     bool dlg = s_dlg_box && !lv_obj_has_flag(s_dlg_box, LV_OBJ_FLAG_HIDDEN);
-    if (s_mode == MODE_MINI_GUESS) lv_obj_align(s_toast_lbl, LV_ALIGN_TOP_MID, 0, 92);
+    if (s_mode >= MODE_MINI_BERRY) lv_obj_align(s_toast_lbl, LV_ALIGN_TOP_MID, 0, 104);
     else if (s_overlay) lv_obj_align(s_toast_lbl, LV_ALIGN_TOP_MID, 0, 32);   /* over the menu title, never over a button */
-    else if (dlg) lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -174);
-    else if (s_loc != LOC_ROOM || s_bath) lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -64);
+    else if (dlg) lv_obj_align(s_toast_lbl, LV_ALIGN_TOP_MID, 0, 152);
+    else if (s_loc != LOC_ROOM) lv_obj_align(s_toast_lbl, LV_ALIGN_TOP_MID, 0, 58);   /* the ground belongs to the characters */
+    else if (s_bath) lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -64);
     else lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -46);
     s_toast_until_ms = now_ms() + ms;
 }
@@ -451,7 +457,7 @@ static void show_dialog(const char *speaker, const char *body, int ms, bool pers
     if (!s_dlg_box) return;
     if (s_toast_lbl) { lv_obj_add_flag(s_toast_lbl, LV_OBJ_FLAG_HIDDEN); s_toast_until_ms = 0; }
     char wrapped[256];
-    wrap_text(wrapped, sizeof(wrapped), body, &togepi_font_tc_16, 304, true);
+    wrap_text(wrapped, sizeof(wrapped), body, &togepi_font_tc_16, 272, true);
     lv_label_set_text(s_dlg_title, speaker);
     lv_label_set_text(s_dlg_body, wrapped);
     s_dlg_persist = persist;
@@ -471,7 +477,6 @@ static void close_overlay(void) {
     s_live_lbl = NULL;
     s_alarm_until_ms = 0;
     s_alert_close_ms = 0;
-    togepi_db_meter_enable(false);
     if (s_overlay) {
         lv_obj_t *old = s_overlay;
         s_overlay = NULL;
@@ -555,7 +560,7 @@ static lv_obj_t *add_live_label(lv_obj_t *ov, const lv_font_t *font, uint32_t co
 }
 
 /* Menu button with a picture on the left */
-static void add_icon_btn(lv_obj_t *ov, const char *sheet, int cell, const char *txt, int x, int y, uint32_t bg, lv_event_cb_t cb, int id) {
+static lv_obj_t *add_icon_btn(lv_obj_t *ov, const char *sheet, int cell, const char *txt, int x, int y, uint32_t bg, lv_event_cb_t cb, int id) {
     bool two = strchr(txt, '\n') != NULL;
     lv_obj_t *b = add_btn(ov, txt, x < 233 ? 69 : 237, y, 160, two ? 76 : 62, bg, cb, (void *)(intptr_t)id);
     const lv_image_dsc_t *ic = tgfx_icon(sheet, cell, 40);
@@ -565,10 +570,11 @@ static void add_icon_btn(lv_obj_t *ov, const char *sheet, int cell, const char *
     lv_obj_set_style_text_font(l, sz.x <= 98 ? &togepi_font_tc_20 : &togepi_font_tc_16, 0);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_CENTER, ic ? 23 : 0, 0);
-    if (!ic) return;
+    if (!ic) return b;
     lv_obj_t *im = lv_image_create(b);
     lv_image_set_src(im, ic);
     lv_obj_align(im, LV_ALIGN_LEFT_MID, 8, 0);
+    return b;
 }
 
 static void on_close_btn(lv_event_t *e) {
@@ -597,7 +603,6 @@ static void open_buddy_bond_menu(void);
 static void open_status_menu(void);
 static void open_shop_menu(void);
 static void open_launcher(void);
-static void open_pro_tools_menu(void);
 static void open_voice(void);
 static void open_agenda(void);
 static void open_timer_menu(void);
@@ -839,7 +844,9 @@ static void start_berry_game(void) {
     go_room(); wake_pet(); hide_dialog(); s_pose_until_ms = 0;
     s_mode = MODE_MINI_BERRY;
     s_mg_score = 0; s_mg_time = 24.0f; s_mg_px = 233; s_mg_tx = 233; s_drop_cnt = 0; s_mg_spawn_ms = 0;
+    s_go_ms = now_ms() + 2100;
     togepi_hw_play_tone(880, 50);
+    show_toast("左右滑動接果子，躲開電球！", 2100);
 }
 
 static void start_guess_game(void) {
@@ -848,7 +855,8 @@ static void start_guess_game(void) {
     s_mode = MODE_MINI_GUESS;
     s_mg_round = 1; s_mg_wins = 0; s_mg_phase = 0; s_mg_pick = -1;
     togepi_hw_play_tone(880, 50);
-    show_toast("點擊螢幕左邊或右邊猜方向！", 2400);
+    memset(s_mg_hist, 0, sizeof(s_mg_hist));
+    show_toast("猜猜會指左邊還是右邊？", 2400);
 }
 
 static void start_bubble_game(void) {
@@ -857,7 +865,8 @@ static void start_bubble_game(void) {
     s_mode = MODE_MINI_BUBBLE;
     s_mg_score = 0; s_mg_time = 22.0f; s_drop_cnt = 0; s_mg_spawn_ms = 0;
     togepi_hw_play_cry("marill");
-    show_toast("戳破泡泡！小心別點到霹靂電球！", 2400);
+    s_go_ms = now_ms() + 2100;
+    show_toast("點破泡泡，別點到電球！", 2100);
 }
 
 static void start_game(int id) {
@@ -982,31 +991,31 @@ static void cb_game(lv_event_t *e) {
 }
 
 static void do_visit(int loc) {
-    static int64_t gift_ms[8];               /* friends hand out a present once per hour */
     close_overlay(); go_room(); wake_pet(); hide_dialog();
     s_food_item = -1; s_ball_on = false;
     s_loc = (location_t)loc;
-    s_px = 212; s_py = 342; s_ptx = 212; s_pty = 342;
-    s_fx = 292; s_fy = 348; s_ftx = 292; s_fty = 348;
-    s_cx = 324; s_cy = 348; s_ctx = 320; s_cty = 346;
+    /* Walk in from the left; the host comes to say hello */
+    s_px = 138; s_py = 366; s_ptx = 198; s_pty = 344;
+    s_fx = 326; s_fy = 318; s_ftx = 276; s_fty = 340;
+    s_cx = 338; s_cy = 312; s_ctx = 322; s_cty = 346;
     int64_t t = now_ms();
-    bool gift = gift_ms[loc & 7] == 0 || t - gift_ms[loc & 7] > 3600000;
-    if (gift) gift_ms[loc & 7] = t;
+    bool gift = s_gift_ms[loc & 7] == 0 || t - s_gift_ms[loc & 7] > 3600000;
+    if (gift) s_gift_ms[loc & 7] = t;
     mission_event(MI_VISIT);
     if (s_loc == LOC_HOME_MARILL) {
         togepi_hw_play_cry("marill");
         if (gift) { g.energy = (g.energy + 30 > 100) ? 100 : g.energy + 30; add_item(0, 1); }
-        show_toast(gift ? "瑪力露小屋！橙橙果和體力 +30" : "來到瑪力露小屋！", 2800);
+        show_toast(gift ? "收到橙橙果，體力 +30！" : "歡迎再來玩！", 2800);
     } else if (s_loc == LOC_HOME_PIKACHU) {
         togepi_hw_play_cry("pikachu");
         if (gift) add_item(1, 1);
-        show_toast(gift ? "皮卡丘家！獲得文柚果" : "來到皮卡丘家！", 2800);
+        show_toast(gift ? "收到文柚果 x1！" : "歡迎再來玩！", 2800);
     } else if (s_loc == LOC_HOME_CERULEAN) {
         talk_to_misty();
     } else if (s_loc == LOC_HOME_EEVEE) {
         togepi_hw_play_cry("eevee");
         if (gift) { add_item(2, 1); g.friendship = (g.friendship + 15 > 255) ? 255 : g.friendship + 15; }
-        show_toast(gift ? "伊布花房！獲得泡芙" : "來到伊布花房！", 2800);
+        show_toast(gift ? "收到泡芙 x1！" : "歡迎再來玩！", 2800);
     }
     state_save();
 }
@@ -1033,17 +1042,16 @@ static void do_praise(void) {
     s_praise_ms = t;
     add_xp(4);
     mission_event(MI_PRAISE);
-    g.discipline = (g.discipline + 12 > 100) ? 100 : g.discipline + 12;
     g.happy = (g.happy + 10 > 100) ? 100 : g.happy + 10;
     g.friendship = (g.friendship + 10 > 255) ? 255 : g.friendship + 10;
-    show_toast("稱讚成功！乖巧與開心度上升！", 2600);
+    show_toast("稱讚成功！好感和開心上升！", 2600);
     state_save();
 }
 
 static void cb_adopt(lv_event_t *e) {
     (void)e;
     /* New pet: coins, items and friends stay, the pet itself starts over */
-    g.stage = 1; g.level = 1; g.xp = 0; g.friendship = 70; g.discipline = 40; g.weight_dg = 15;
+    g.stage = 1; g.level = 1; g.xp = 0; g.friendship = 70;
     g.hunger = 80; g.happy = 80; g.clean = 95; g.energy = 90; g.status = 0; g.poops = 0; g.fav_found = 0;
     close_overlay(); go_room(); wake_pet();
     togepi_hw_play_cry("togepi");
@@ -1148,12 +1156,7 @@ static void cb_launcher(lv_event_t *e) {
     else if (id == 2) open_timer_menu();
     else if (id == 3) { close_overlay(); s_mode = MODE_WATCH; }
     else if (id == 4) { close_overlay(); s_mode = MODE_FLASHLIGHT; }
-    else if (id == 5) {
-        g.season = (g.season + 1) % 4;
-        close_overlay(); go_room(); hide_dialog(); state_save();
-        show_toast("已切換房間季節！", 2200);
-    } else if (id == 6) open_pro_tools_menu();
-    else if (id == 7) open_settings_menu();
+    else if (id == 5) open_settings_menu();
 }
 
 /* ================= MENU BUILDERS (CIRCULAR-SAFE 466x466) ================= */
@@ -1220,10 +1223,22 @@ static void open_games_menu(void) {
 
 static void open_visit_menu(void) {
     lv_obj_t *ov = make_overlay_shell("拜訪好友的家");
-    add_btn(ov, "瑪力露小屋",  69, 124, 160, 92, 0x0E7490, cb_visit, (void *)LOC_HOME_MARILL);
-    add_btn(ov, "皮卡丘的家", 237, 124, 160, 92, 0xA16207, cb_visit, (void *)LOC_HOME_PIKACHU);
-    add_btn(ov, "華藍道館",    69, 230, 160, 92, 0x0369A1, cb_visit, (void *)LOC_HOME_CERULEAN);
-    add_btn(ov, "伊布花房",   237, 230, 160, 92, 0xBE185D, cb_visit, (void *)LOC_HOME_EEVEE);
+    static const struct { const char *name; uint8_t loc, fid; uint32_t col; } V[4] = {
+        { "瑪力露小屋", LOC_HOME_MARILL, 0, 0x0E7490 }, { "皮卡丘的家", LOC_HOME_PIKACHU, 1, 0xA16207 },
+        { "華藍道館", LOC_HOME_CERULEAN, 3, 0x0369A1 }, { "伊布花房", LOC_HOME_EEVEE, 2, 0xBE185D },
+    };
+    int64_t t = now_ms();
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *b = add_btn(ov, V[i].name, i % 2 ? 237 : 69, 100 + (i / 2) * 128, 160, 116, V[i].col, cb_visit, (void *)(intptr_t)V[i].loc);
+        lv_obj_align(lv_obj_get_child(b, 0), LV_ALIGN_CENTER, 0, -18);
+        int64_t last = s_gift_ms[V[i].loc & 7];
+        bool gift = V[i].loc != LOC_HOME_CERULEAN && (last == 0 || t - last > 3600000);
+        lv_obj_t *l = lv_label_create(b);
+        lv_label_set_text_fmt(l, "♥ %u%%%s", g.buddy_bond[V[i].fid], gift ? "  有禮物" : "");
+        lv_obj_set_style_text_font(l, &togepi_font_tc_16, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(gift ? 0xFDE68A : 0xE2E8F0), 0);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, 20);
+    }
     add_btn(ov, "回房間", 163, 382, 140, 46, 0xDC2626, on_go_home_btn, NULL);
 }
 
@@ -1236,7 +1251,7 @@ static void cb_bond_act(lv_event_t *e) {
         g.items[2]--;
         mission_event(MI_GIFT);
         boost_buddy_bond(2, 15);
-        if (!g.eevee_sylveon && !g.eevee_everstone && g.buddy_bond[2] >= 80) {
+        if (!g.eevee_sylveon && g.buddy_bond[2] >= 80) {
             g.eevee_sylveon = 1;
             state_save();
             do_visit(LOC_HOME_EEVEE);
@@ -1247,13 +1262,6 @@ static void cb_bond_act(lv_event_t *e) {
             open_buddy_bond_menu();
             show_toast("好感上升！", 1800);
         }
-        return;
-    }
-    if (code == 11) { /* Eevee Everstone toggle */
-        g.eevee_everstone = !g.eevee_everstone; state_save();
-        togepi_hw_play_tone(780, 40);
-        open_buddy_bond_menu();
-        show_toast(g.eevee_everstone ? "已給伊布不變之石！" : "已取下伊布的不變之石", 2400);
         return;
     }
     if (code == 12) { /* Gift Pikachu (+20 -> Pichu) */
@@ -1276,12 +1284,6 @@ static void cb_bond_act(lv_event_t *e) {
         }
         return;
     }
-    if (code == 14) { /* Staryu Everstone toggle */
-        g.staryu_everstone = !g.staryu_everstone; state_save();
-        togepi_hw_play_tone(780, 40);
-        open_buddy_bond_menu();
-        return;
-    }
     if (code == 15) { /* Gift Marill (+20 -> Azurill) */
         g.items[2]--;
         mission_event(MI_GIFT);
@@ -1295,16 +1297,14 @@ static void cb_bond_act(lv_event_t *e) {
 static void open_buddy_bond_menu(void) {
     lv_obj_t *ov = make_overlay_shell("送泡芙給夥伴");
     char b1[64], b2[64], b3[64], b4[64];
-    snprintf(b1, sizeof(b1), g.eevee_sylveon ? "仙子伊布 %d%%" : "伊布 %d%%→進化", g.buddy_bond[2]);
-    snprintf(b2, sizeof(b2), "皮卡丘 %d%% (+皮丘)", g.buddy_bond[1]);
-    snprintf(b3, sizeof(b3), g.staryu_starmie ? "寶石海星 %d%%" : "海星星 %d%%→進化", g.buddy_bond[4]);
-    snprintf(b4, sizeof(b4), "瑪力露 %d%% (+露力麗)", g.buddy_bond[0]);
-    add_btn(ov, b1,  56, 108, 198, 52, 0xDB2777, cb_bond_act, (void *)10);
-    add_btn(ov, g.eevee_everstone ? "不變石:開" : "不變之石", 262, 108, 148, 52, g.eevee_everstone ? 0xD97706 : 0x475569, cb_bond_act, (void *)11);
-    add_btn(ov, b2,  74, 170, 318, 50, 0xCA8A04, cb_bond_act, (void *)12);
-    add_btn(ov, b3,  56, 230, 198, 52, 0x7C3AED, cb_bond_act, (void *)13);
-    add_btn(ov, g.staryu_everstone ? "不變石:開" : "不變之石", 262, 230, 148, 52, g.staryu_everstone ? 0xD97706 : 0x475569, cb_bond_act, (void *)14);
-    add_btn(ov, b4,  74, 292, 318, 50, 0x0891B2, cb_bond_act, (void *)15);
+    snprintf(b1, sizeof(b1), g.eevee_sylveon ? "仙子伊布 %d%%" : "伊布 %d%% → 進化", g.buddy_bond[2]);
+    snprintf(b2, sizeof(b2), g.buddy_bond[1] >= 80 ? "皮卡丘 %d%%" : "皮卡丘 %d%% → 皮丘", g.buddy_bond[1]);
+    snprintf(b3, sizeof(b3), g.staryu_starmie ? "寶石海星 %d%%" : "海星星 %d%% → 進化", g.buddy_bond[4]);
+    snprintf(b4, sizeof(b4), g.buddy_bond[0] >= 80 ? "瑪力露 %d%%" : "瑪力露 %d%% → 露力麗", g.buddy_bond[0]);
+    add_btn(ov, b1, 73,  92, 320, 60, 0xBE185D, cb_bond_act, (void *)10);
+    add_btn(ov, b2, 73, 162, 320, 60, 0xA16207, cb_bond_act, (void *)12);
+    add_btn(ov, b3, 73, 232, 320, 60, 0x6D28D9, cb_bond_act, (void *)13);
+    add_btn(ov, b4, 73, 302, 320, 60, 0x0E7490, cb_bond_act, (void *)15);
     add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
@@ -1373,8 +1373,8 @@ static void open_status_menu(void) {
     add_stat_bar(ov, "體力", g.energy, 0x4ADE80, 190);
 
     char meta[160];
-    snprintf(meta, sizeof(meta), "%.1f 公斤｜乖巧 %u%%｜好感 %u｜愛吃%s",
-             pet_weight_kg(), g.discipline, g.friendship, g.fav_found ? "文柚果" : "？");
+    snprintf(meta, sizeof(meta), "好感 %u / 255｜愛吃%s",
+             g.friendship, g.fav_found ? "文柚果" : "？");
     lv_obj_t *ml = lv_label_create(ov);
     lv_label_set_text(ml, meta);
     lv_obj_set_style_text_color(ml, lv_color_hex(0xFEF08A), 0);
@@ -1403,72 +1403,6 @@ static void open_shop_menu(void) {
     add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
-static void open_pro_tools_menu(void);
-
-static void level_refresh(void) {
-    float ax = 0, ay = 0, az = 1000;
-    if (!togepi_hw_get_accel_mg(&ax, &ay, &az)) { lv_label_set_text(s_live_lbl, "感測器沒有回應"); return; }
-    float pitch = atan2f(ax, sqrtf(ay * ay + az * az)) * 57.2958f;
-    float roll  = atan2f(ay, sqrtf(ax * ax + az * az)) * 57.2958f;
-    bool ok = fabsf(pitch) < 1.5f && fabsf(roll) < 1.5f;
-    char txt[96];
-    snprintf(txt, sizeof(txt), "左右 %+.1f°\n前後 %+.1f°\n%s", pitch, roll, ok ? "完全水平！" : "請微調角度");
-    lv_label_set_text(s_live_lbl, txt);
-    lv_obj_set_style_text_color(s_live_lbl, lv_color_hex(ok ? 0x4ADE80 : 0xFEF08A), 0);
-}
-static void db_refresh(void) {
-    float db = togepi_db_meter_value();
-    char txt[80];
-    snprintf(txt, sizeof(txt), "約 %.0f dB\n%s", db, db < 50 ? "很安靜" : db < 72 ? "一般音量" : "環境偏吵！");
-    lv_label_set_text(s_live_lbl, txt);
-    lv_obj_set_style_text_color(s_live_lbl, lv_color_hex(db < 72 ? 0x38BDF8 : 0xF87171), 0);
-}
-static void totp_refresh(void) {
-    uint32_t code = 0, left = 30;
-    char txt[96];
-    if (togepi_hw_compute_totp(&code, &left))
-        snprintf(txt, sizeof(txt), "%03lu %03lu\n%lu 秒後更新", (unsigned long)(code / 1000), (unsigned long)(code % 1000), (unsigned long)left);
-    else snprintf(txt, sizeof(txt), "尚未設定金鑰\n請到 Wi-Fi 設定頁填入");
-    lv_label_set_text(s_live_lbl, txt);
-}
-static void memo_refresh(void) {
-    memo_state_t m = togepi_memo_state();
-    if (m == MEMO_SAVED) { togepi_hw_play_tone(1046, 70); close_overlay(); show_toast("已儲存語音備忘錄！", 2600); }
-    else if (m == MEMO_FAILED) { close_overlay(); show_toast("錄音失敗，請再試一次", 2600); }
-}
-
-static void open_live_tool(const char *title, void (*fn)(void)) {
-    lv_obj_t *ov = make_overlay_shell(title);
-    s_live_lbl = add_live_label(ov, &togepi_font_tc_20, 0xFEF08A, 170);
-    s_live_fn = fn;
-    fn();
-    add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
-}
-
-static void cb_pro_tool(lv_event_t *e) {
-    int id = (int)(intptr_t)lv_event_get_user_data(e);
-    togepi_hw_play_tone(780, 35);
-    if (id == 0) open_live_tool("水平儀", level_refresh);
-    else if (id == 1) { open_live_tool("環境分貝計", db_refresh); togepi_db_meter_enable(true); }
-    else if (id == 2) {
-        togepi_cloud_post(CLOUD_JOB_MEMO);
-        make_overlay_shell("語音備忘");
-        s_live_lbl = add_live_label(s_overlay, &togepi_font_tc_20, 0xF87171, 200);
-        lv_label_set_text(s_live_lbl, "錄音中…請說話");
-        s_live_fn = memo_refresh;
-    } else if (id == 3) { close_overlay(); togepi_hw_play_voice_memo(); show_toast("正在播放語音備忘…", 2800); }
-    else if (id == 4) open_live_tool("兩步驟驗證碼", totp_refresh);
-}
-
-static void open_pro_tools_menu(void) {
-    lv_obj_t *ov = make_overlay_shell("實用工具");
-    add_btn(ov, "水平儀",    78, 126, 150, 56, 0x16A34A, cb_pro_tool, (void *)0);
-    add_btn(ov, "分貝計",  238, 126, 150, 56, 0x0284C7, cb_pro_tool, (void *)1);
-    add_btn(ov, "錄音 4 秒", 78, 196, 150, 56, 0xDC2626, cb_pro_tool, (void *)2);
-    add_btn(ov, "播錄音", 238, 196, 150, 56, 0xD97706, cb_pro_tool, (void *)3);
-    add_btn(ov, "兩步驟驗證碼", 113, 266, 240, 56, 0x7C3AED, cb_pro_tool, (void *)4);
-    add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
-}
 
 /* ================= VOICE ASSISTANT SCREEN ================= */
 static bool     s_voice_ui = false;
@@ -1813,15 +1747,23 @@ static void voice_ui_closed(void) {
 
 static void open_launcher(void) {
     lv_obj_t *ov = make_overlay_shell("圖鑑 OS");
-    add_icon_btn(ov, "app_icons", 1, "語音助手",  78,  84, 0xB91C1C, cb_launcher, 0);
-    add_icon_btn(ov, "app_icons", 2, "今日行程", 238,  84, 0x0369A1, cb_launcher, 1);
-    add_icon_btn(ov, "app_icons", 5, "計時器",    78, 154, 0x0F766E, cb_launcher, 2);
-    add_icon_btn(ov, "ui_icons",  7, "時鐘",     238, 154, 0x3730A3, cb_launcher, 3);
-    add_icon_btn(ov, "fx_toys",   2, "手電筒",    78, 224, 0xA16207, cb_launcher, 4);
-    add_icon_btn(ov, "app_icons", 6, "換季節",   238, 224, 0x15803D, cb_launcher, 5);
-    add_icon_btn(ov, "app_icons", 4, "工具",      78, 294, 0x6D28D9, cb_launcher, 6);
-    add_icon_btn(ov, "app_icons", 7, "設定",     238, 294, 0x475569, cb_launcher, 7);
+    static const struct { const char *sheet; uint8_t cell; const char *name; uint32_t col; } L[6] = {
+        { "app_icons", 1, "語音助手", 0xB91C1C }, { "app_icons", 2, "今日行程", 0x0369A1 }, { "app_icons", 5, "計時器", 0x0F766E },
+        { "ui_icons", 7, "時鐘", 0x3730A3 },      { "fx_toys", 2, "手電筒", 0xA16207 },     { "app_icons", 7, "設定", 0x475569 },
+    };
+    for (int i = 0; i < 6; i++) {
+        lv_obj_t *b = add_icon_btn(ov, L[i].sheet, L[i].cell, L[i].name, i % 2 ? 237 : 69, 94 + (i / 2) * 90, L[i].col, cb_launcher, i);
+        lv_obj_set_height(b, 80);
+    }
     add_btn(ov, LV_SYMBOL_CLOSE " 關閉", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
+}
+
+static void score_pop(int pts, int x, int y) {
+    s_pop_ms = now_ms();
+    s_pop_x = x < 90 ? 90 : x > 376 ? 376 : x;
+    s_pop_y = y;
+    lv_label_set_text_fmt(s_pop_lbl, "%+d", pts);
+    lv_obj_set_style_text_color(s_pop_lbl, lv_color_hex(pts > 0 ? 0xFDE047 : 0xFCA5A5), 0);
 }
 
 /* ================= STAGE TOUCH INTERACTION ================= */
@@ -1880,9 +1822,10 @@ static void on_canvas_touch(lv_event_t *e) {
         s_mg_pick = (pt.x < 233) ? 0 : 1;
         s_mg_ans = rand() % 2;
         s_mg_phase = 1;
+        s_mg_hist[(s_mg_round - 1) % 5] = (s_mg_pick == s_mg_ans) ? 1 : 2;
         s_mg_rev_ms = now_ms() + 1000;
-        if (s_mg_pick == s_mg_ans) { s_mg_wins++; togepi_hw_play_cry(STAGE_CRIES[g.stage]); show_toast("猜對了！+1 勝！", 900); }
-        else { togepi_hw_play_tone(320, 70); show_toast("差一點！再猜一次！", 900); }
+        if (s_mg_pick == s_mg_ans) { s_mg_wins++; togepi_hw_play_cry(STAGE_CRIES[g.stage]); show_toast("猜對了！", 900); }
+        else { togepi_hw_play_tone(320, 70); show_toast("差一點！", 900); }
         return;
     }
     if (s_mode == MODE_MINI_BUBBLE && is_tap) {
@@ -1893,6 +1836,7 @@ static void on_canvas_touch(lv_event_t *e) {
                 s_drops[i] = s_drops[--s_drop_cnt];
                 if (haz) { s_mg_score = s_mg_score > 2 ? s_mg_score - 2 : 0; togepi_hw_play_tone(180, 120); }
                 else { s_mg_score += (k == 1 ? 3 : 1); togepi_hw_play_tone(980, 40); }
+                score_pop(haz ? -2 : k == 1 ? 3 : 1, pt.x, pt.y);
                 break;
             }
         }
@@ -2159,15 +2103,60 @@ static void draw_cute_hand(int cx, int cy, int scale, bool point_right, bool gol
     }
 }
 
-/* Remaining time and score marks at the top of a timed game */
-static void draw_game_bar(float left) {
-    if (left < 0) left = 0;
-    if (left > 1) left = 1;
-    tgfx_fill_rect_alpha(143, 62, 180, 12, 15, 23, 42, 190);
-    bool low = left < 0.25f;
-    tgfx_fill_rect_alpha(145, 64, (int)(176 * left), 8, low ? 239 : 74, low ? 68 : 222, low ? 68 : 128, 255);
-    for (int i = 0; i < s_mg_score && i < 30; i++)
-        tgfx_fill_rect_alpha(144 + (i % 15) * 12, 80 + (i / 15) * 10, 8, 6, 250, 204, 21, 240);
+/* Remaining time runs around the edge of the round screen */
+static void draw_game_ring(float left) {
+    left = fmaxf(0.0f, fminf(1.0f, left));
+    tgfx_draw_arc_rim(-1.5708f, 4.7124f, left, left < 0.25f ? tgfx_rgb565(248, 113, 113) : tgfx_rgb565(74, 222, 128));
+}
+
+static void game_labels(int64_t t) {
+    bool on = s_mode >= MODE_MINI_BERRY && !s_overlay;
+    bool timed = s_mode == MODE_MINI_BERRY || s_mode == MODE_MINI_BUBBLE;
+    if (!on) {
+        lv_obj_add_flag(s_game_lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_count_lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_pop_lbl, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    char b[48];
+    if (timed) snprintf(b, sizeof(b), "%d 分   %d 秒", s_mg_score, (int)ceilf(fmaxf(s_mg_time, 0.0f)));
+    else snprintf(b, sizeof(b), "第 %d 題   %d 勝", s_mg_round, s_mg_wins);
+    if (strcmp(lv_label_get_text(s_game_lbl), b) != 0) lv_label_set_text(s_game_lbl, b);
+    lv_obj_clear_flag(s_game_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    if (timed && t < s_go_ms) {
+        int n = (int)((s_go_ms - t) / 700) + 1;
+        static int shown = 0;
+        if (n > 3) n = 3;
+        if (n != shown || lv_obj_has_flag(s_count_lbl, LV_OBJ_FLAG_HIDDEN)) {
+            shown = n;
+            lv_label_set_text_fmt(s_count_lbl, "%d", n);
+            togepi_hw_play_tone(660, 70);
+        }
+        lv_obj_clear_flag(s_count_lbl, LV_OBJ_FLAG_HIDDEN);
+    } else if (!lv_obj_has_flag(s_count_lbl, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(s_count_lbl, LV_OBJ_FLAG_HIDDEN);
+        togepi_hw_play_tone(1047, 160);
+    }
+    int64_t age = t - s_pop_ms;
+    if (s_pop_ms && age < 650) {
+        lv_obj_align(s_pop_lbl, LV_ALIGN_TOP_MID, s_pop_x - 233, s_pop_y - 20 - (int)(age / 18));
+        lv_obj_clear_flag(s_pop_lbl, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_pop_lbl, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* Where am I, and how close are we? Shown in the top pill while visiting */
+static bool place_text(char *out, size_t cap) {
+    const char *name = s_loc == LOC_HOME_MARILL ? "瑪力露小屋" : s_loc == LOC_HOME_PIKACHU ? "皮卡丘的家" :
+                       s_loc == LOC_HOME_CERULEAN ? "華藍道館" : s_loc == LOC_HOME_EEVEE ? "伊布花房" :
+                       s_loc == LOC_POKECENTER ? "寶可夢中心" : NULL;
+    if (!name) return false;
+    int fid = s_loc == LOC_HOME_MARILL ? 0 : s_loc == LOC_HOME_PIKACHU ? 1 : s_loc == LOC_HOME_EEVEE ? 2 : 3;
+    if (s_loc == LOC_POKECENTER) snprintf(out, cap, "%s", name);
+    else snprintf(out, cap, "%s ♥ %u%%", name, g.buddy_bond[fid]);
+    return true;
 }
 
 /* ================= BACKGROUND EVENTS: TIMER, IPHONE NOTIFICATIONS, CALENDAR, CARE CALL ================= */
@@ -2284,8 +2273,7 @@ static void daily_housekeeping(int64_t t) {
         g.steps += st;
         g.steps_today += st;
         g.coins += g.steps / 20 - before / 20;                                        /* 20 steps = 1 coin */
-        if (g.steps / 1000 != before / 1000) {                                       /* a real walk: lighter and closer */
-            if (g.weight_dg > 12) g.weight_dg--;
+        if (g.steps / 1000 != before / 1000) {                                       /* a real walk brings you closer */
             if (g.friendship < 252) g.friendship += 3;
             state_save();
         }
@@ -2450,6 +2438,15 @@ static void frame_tick_cb(lv_timer_t *timer) {
 
     /* Update Top Pokédex Pill HUD */
     static int hud_div = 0;
+    static location_t seen_loc = LOC_ROOM;
+    static bool seen_bath = false;
+    if (seen_loc != s_loc || seen_bath != s_bath) {
+        seen_loc = s_loc;
+        seen_bath = s_bath;
+        s_iris_ms = t;
+        hud_div = 12;
+    }
+    game_labels(t);
     if (++hud_div >= 12 && s_hud_pill) {
         hud_div = 0;
         struct tm tm_i;
@@ -2462,6 +2459,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
         const char *bat = st.usb_plugged ? LV_SYMBOL_CHARGE : st.battery_pct > 85 ? LV_SYMBOL_BATTERY_FULL : st.battery_pct > 60 ? LV_SYMBOL_BATTERY_3 :
                           st.battery_pct > 35 ? LV_SYMBOL_BATTERY_2 : st.battery_pct > 12 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
         snprintf(hbuf, sizeof(hbuf), "%s%s %s%s %s %d%%", clk, tm_txt, st.wifi_connected ? LV_SYMBOL_WIFI " " : "", st.ble_connected ? LV_SYMBOL_BLUETOOTH : "", bat, st.battery_pct);
+        if (s_mode == MODE_PET) place_text(hbuf, sizeof(hbuf));
         if (strcmp(lv_label_get_text(s_hud_pill), hbuf) != 0) lv_label_set_text(s_hud_pill, hbuf);
     }
 
@@ -2496,7 +2494,10 @@ static void frame_tick_cb(lv_timer_t *timer) {
             lv_obj_add_flag(s_watch_date_lbl, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(s_watch_info_lbl, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(s_watch_next_lbl, LV_OBJ_FLAG_HIDDEN);
-            if (s_hud_pill) lv_obj_clear_flag(s_hud_pill, LV_OBJ_FLAG_HIDDEN);
+            if (s_hud_pill) {
+                if (s_mode >= MODE_MINI_BERRY || s_mode == MODE_FLASHLIGHT) lv_obj_add_flag(s_hud_pill, LV_OBJ_FLAG_HIDDEN);
+                else lv_obj_clear_flag(s_hud_pill, LV_OBJ_FLAG_HIDDEN);
+            }
         }
     }
 
@@ -2555,9 +2556,9 @@ static void frame_tick_cb(lv_timer_t *timer) {
 
     /* MINI-GAME 1: BERRY MEADOW RUN */
     if (s_mode == MODE_MINI_BERRY) {
-        s_mg_time -= dt;
+        if (t < s_go_ms) s_mg_spawn_ms = t;            /* counting down: nothing moves yet */
+        else s_mg_time -= dt;
         if (s_mg_time <= 0) {
-            if (g.weight_dg > 12) g.weight_dg--;
             finish_game(0, s_mg_score, s_mg_score * 12, "接樹果");
             return;
         }
@@ -2579,11 +2580,12 @@ static void frame_tick_cb(lv_timer_t *timer) {
             if (fabsf(s_drops[i].x - s_mg_px) < 34 && fabsf(s_drops[i].y - 372) < 22) {
                 if (s_drops[i].haz) { s_mg_score = s_mg_score > 2 ? s_mg_score - 2 : 0; togepi_hw_play_tone(180, 120); }
                 else { s_mg_score += (s_drops[i].kind == 1 ? 2 : 1); togepi_hw_play_tone(1100, 40); }
+                score_pop(s_drops[i].haz ? -2 : s_drops[i].kind == 1 ? 2 : 1, (int)s_mg_px, 300);
                 s_drops[i] = s_drops[--s_drop_cnt];
             } else if (s_drops[i].y > 425) s_drops[i] = s_drops[--s_drop_cnt];
         }
         draw_pet((int)s_mg_px, 374, t, false, NULL);
-        draw_game_bar(s_mg_time / 24.0f);
+        draw_game_ring(s_mg_time / 24.0f);
         lv_obj_invalidate(s_canvas);
         return;
     }
@@ -2592,7 +2594,6 @@ static void frame_tick_cb(lv_timer_t *timer) {
     if (s_mode == MODE_MINI_GUESS) {
         if (s_mg_phase == 1 && t > s_mg_rev_ms) {
             if (s_mg_round >= 5) {
-                g.discipline = (g.discipline + 8 > 100) ? 100 : g.discipline + 8;
                 s_mg_phase = 0; s_mg_pick = -1;
                 lv_obj_add_flag(s_guess_l_lbl, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_add_flag(s_guess_r_lbl, LV_OBJ_FLAG_HIDDEN);
@@ -2605,23 +2606,25 @@ static void frame_tick_cb(lv_timer_t *timer) {
         if (s_mg_phase == 0) draw_pet_pose(3, 233, 294, 92, false, (int)(fabsf(sinf(t * 0.01f)) * 5), NULL);
         else if (g.stage == 1) tgfx_blit_grounded("togepi_walk3", 1, 2, 233, 294, 92, s_mg_ans == 1, s_mg_pick == s_mg_ans ? 14 : 0, true, NULL);
         else draw_pet_pose(1, 233, 294, 92, s_mg_ans == 1, s_mg_pick == s_mg_ans ? 14 : 0, NULL);
-        for (int i = 0; i < 5; i++) {                   /* round progress */
+        for (int i = 0; i < 5; i++) {                   /* one dot per round: green won, red lost */
+            int cx = 233 + (i - 2) * 26;
             bool cur = i + 1 == s_mg_round;
-            tgfx_fill_rect_alpha(233 - 60 + i * 26, 72, 16, 8, cur ? 250 : 255, cur ? 204 : 255, cur ? 21 : 255, i < s_mg_round ? 235 : 90);
+            if (cur) tgfx_fill_circle(cx, 80, 10, 255, 255, 255, 255);
+            if (s_mg_hist[i] == 1) tgfx_fill_circle(cx, 80, 7, 34, 197, 94, 255);
+            else if (s_mg_hist[i] == 2) tgfx_fill_circle(cx, 80, 7, 239, 68, 68, 255);
+            else tgfx_fill_circle(cx, 80, 7, 71, 85, 105, 255);
         }
         int bob = (int)(sinf(t * 0.009f) * 4.0f);
         bool rev = (s_mg_phase == 1);
-        /* Left & Right choice boxes with cute animated pointing hands */
-        if (rev && s_mg_ans == 0) tgfx_fill_rect_alpha(78, 338, 138, 58, 22, 163, 74, 235);
-        else if (rev) tgfx_fill_rect_alpha(78, 338, 138, 58, 71, 85, 105, 195);
-        else tgfx_fill_rect_alpha(78, 338, 138, 58, 220, 38, 38, 225);
-
-        if (rev && s_mg_ans == 1) tgfx_fill_rect_alpha(250, 338, 138, 58, 22, 163, 74, 235);
-        else if (rev) tgfx_fill_rect_alpha(250, 338, 138, 58, 71, 85, 105, 195);
-        else tgfx_fill_rect_alpha(250, 338, 138, 58, 220, 38, 38, 225);
-
-        draw_cute_hand(124 - bob, 367, 3, false, rev && s_mg_ans == 0);
-        draw_cute_hand(342 + bob, 367, 3, true,  rev && s_mg_ans == 1);
+        for (int side = 0; side < 2; side++) {
+            int x = side ? 240 : 70;
+            bool hit = rev && s_mg_ans == side;
+            tgfx_fill_round_rect(x, 334, 156, 66, 22, 15, 23, 42, 255);
+            if (hit) tgfx_fill_round_rect(x + 3, 337, 150, 60, 19, 22, 163, 74, 255);
+            else if (rev) tgfx_fill_round_rect(x + 3, 337, 150, 60, 19, 71, 85, 105, 255);
+            else tgfx_fill_round_rect(x + 3, 337, 150, 60, 19, side ? 29 : 190, side ? 78 : 24, side ? 216 : 93, 255);
+            draw_cute_hand(side ? 350 + bob : 116 - bob, 367, 3, side == 1, hit);
+        }
 
         /* Big cute pointing hand beside Togepi during reveal! */
         if (rev) {
@@ -2634,7 +2637,8 @@ static void frame_tick_cb(lv_timer_t *timer) {
 
     /* MINI-GAME 3: MARILL BUBBLE PARTY */
     if (s_mode == MODE_MINI_BUBBLE) {
-        s_mg_time -= dt;
+        if (t < s_go_ms) s_mg_spawn_ms = t;            /* counting down: nothing moves yet */
+        else s_mg_time -= dt;
         if (s_mg_time <= 0) {
             finish_game(2, s_mg_score, s_mg_score * 10, "泡泡派對");
             return;
@@ -2654,7 +2658,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
             else tgfx_blit_grounded("fx_toys", 0, 1, (int)s_drops[i].x, (int)s_drops[i].y, 38, false, 0, false, NULL);
             if (s_drops[i].y < 70) s_drops[i] = s_drops[--s_drop_cnt];
         }
-        draw_game_bar(s_mg_time / 22.0f);
+        draw_game_ring(s_mg_time / 22.0f);
         lv_obj_invalidate(s_canvas);
         return;
     }
@@ -2754,7 +2758,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
                         mission_event(MI_FEED);
                         if (k == 5) { if (g.level < 99) g.level++; show_toast("吃了神奇糖果！等級提升！", 2600); }
                         else if (k == 1) { g.fav_found = 1; g.hunger = (g.hunger + 48 > 100) ? 100 : g.hunger + 48; g.happy = (g.happy + 28 > 100) ? 100 : g.happy + 28; show_toast("發現最愛樹果：文柚果！", 2800); }
-                        else { g.hunger = (g.hunger + 28 > 100) ? 100 : g.hunger + 28; g.happy = (g.happy + (k == 2 ? 32 : 14) > 100) ? 100 : g.happy + (k == 2 ? 32 : 14); if (g.weight_dg < 35) g.weight_dg++; show_toast("好好吃！全部吃光光！", 2200); }
+                        else { g.hunger = (g.hunger + 28 > 100) ? 100 : g.hunger + 28; g.happy = (g.happy + (k == 2 ? 32 : 14) > 100) ? 100 : g.happy + (k == 2 ? 32 : 14); show_toast("好好吃！全部吃光光！", 2200); }
                         if (s_loc == LOC_ROOM && g.poops < 3 && (rand() % 100) < 40) g.poops++;
                         togepi_hw_play_cry(STAGE_CRIES[g.stage]); state_save();
                     }
@@ -2913,6 +2917,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
     }
 
     /* 4 Bezel-Hugging Tamagotchi Status Rim Arcs */
+    if (s_loc == LOC_ROOM && !s_bath) {               /* guests see the place, not the gauges */
     tgfx_draw_arc_rim(2.58f, 3.61f, g.hunger / 100.0f, tgfx_rgb565(251, 146, 60));
     tgfx_draw_arc_rim(-0.47f, 0.56f, g.happy / 100.0f, tgfx_rgb565(244, 114, 182));
     tgfx_draw_arc_rim(1.95f, 2.45f, g.clean / 100.0f, tgfx_rgb565(56, 189, 248));
@@ -2924,6 +2929,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
     if (g.happy >= 25 || dim)  tgfx_draw_icon(tgfx_icon("fx_toys", 1, 24), 442, 233);
     if (g.clean >= 25 || dim)  tgfx_draw_icon(tgfx_icon("fx_toys", 4, 24), 108, 392);
     if (g.energy >= 25 || dim) tgfx_draw_icon(tgfx_icon("ui_icons", 7, 24), 358, 392);
+    }
 
     /* Thought bubble: the pet shows what it needs, or how it feels */
     if (!s_bath && !s_in_bed && s_food_item < 0 && s_loc != LOC_POKECENTER) {
@@ -2941,6 +2947,11 @@ static void frame_tick_cb(lv_timer_t *timer) {
         }
     }
 
+    if (s_iris_ms) {
+        float u = (t - s_iris_ms) / 420.0f;
+        if (u >= 1.0f) s_iris_ms = 0;
+        else tgfx_iris((int)(240.0f * u * (2.0f - u)));
+    }
     lv_obj_invalidate(s_canvas);
 }
 
@@ -2951,10 +2962,9 @@ static void care_minute(uint32_t minute) {
         g.energy = (g.energy + 2 > 100) ? 100 : g.energy + 2;
         if (minute % 10 == 0 && g.hunger > 25) g.hunger--;
     } else {
-        int heavy = (g.weight_dg > 24) ? 1 : 0;
         if (minute % 4 == 0 && g.hunger > 0) g.hunger--;
         if (minute % 5 == 0) g.clean = g.clean > 1 + g.poops ? g.clean - 1 - g.poops : 0;
-        if (minute % 6 == 0) g.energy = g.energy > 1 + heavy ? g.energy - 1 - heavy : 0;
+        if (minute % 6 == 0) g.energy = g.energy > 1 ? g.energy - 1 : 0;
         if (minute % 8 == 0 && g.happy > 5) g.happy--;
         if (minute % 4 == 0 && g.happy > 5 && (g.hunger < 25 || g.clean < 30 || g.status > 0)) g.happy -= 2;
     }
@@ -3110,8 +3120,42 @@ void app_main(void) {
     lv_label_set_text(s_guess_r_lbl, "右");
     lv_obj_set_style_text_color(s_guess_r_lbl, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(s_guess_r_lbl, &togepi_font_tc_20, 0);
-    lv_obj_set_pos(s_guess_r_lbl, 270, 353);
+    lv_obj_set_pos(s_guess_r_lbl, 268, 353);
     lv_obj_add_flag(s_guess_r_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    s_game_lbl = lv_label_create(scr);
+    lv_label_set_text(s_game_lbl, "");
+    lv_obj_set_style_text_font(s_game_lbl, &togepi_font_tc_20, 0);
+    lv_obj_set_style_text_color(s_game_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_color(s_game_lbl, lv_color_hex(0x0F172A), 0);
+    lv_obj_set_style_bg_opa(s_game_lbl, LV_OPA_80, 0);
+    lv_obj_set_style_radius(s_game_lbl, 18, 0);
+    lv_obj_set_style_pad_hor(s_game_lbl, 18, 0);
+    lv_obj_set_style_pad_ver(s_game_lbl, 5, 0);
+    lv_obj_align(s_game_lbl, LV_ALIGN_TOP_MID, 0, 26);
+    lv_obj_add_flag(s_game_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    s_count_lbl = lv_label_create(scr);
+    lv_label_set_text(s_count_lbl, "3");
+    lv_obj_set_style_text_font(s_count_lbl, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_color(s_count_lbl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_align(s_count_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_color(s_count_lbl, lv_color_hex(0x0F172A), 0);
+    lv_obj_set_style_bg_opa(s_count_lbl, LV_OPA_80, 0);
+    lv_obj_set_style_radius(s_count_lbl, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_ver(s_count_lbl, 22, 0);
+    lv_obj_set_size(s_count_lbl, 98, 98);
+    lv_obj_align(s_count_lbl, LV_ALIGN_CENTER, 0, -20);
+    lv_obj_add_flag(s_count_lbl, LV_OBJ_FLAG_HIDDEN);
+
+    s_pop_lbl = lv_label_create(scr);
+    lv_label_set_text(s_pop_lbl, "");
+    lv_obj_set_style_text_font(s_pop_lbl, &togepi_font_tc_20, 0);
+    lv_obj_set_style_bg_color(s_pop_lbl, lv_color_hex(0x0F172A), 0);
+    lv_obj_set_style_bg_opa(s_pop_lbl, LV_OPA_70, 0);
+    lv_obj_set_style_radius(s_pop_lbl, 12, 0);
+    lv_obj_set_style_pad_hor(s_pop_lbl, 9, 0);
+    lv_obj_add_flag(s_pop_lbl, LV_OBJ_FLAG_HIDDEN);
 
     /* Bottom Toast Pill (round-screen safe wrap & position) */
     s_toast_lbl = lv_label_create(scr);
@@ -3130,8 +3174,8 @@ void app_main(void) {
 
     /* RPG Portrait Dialogue Box (auto-hides when menus open) */
     s_dlg_box = lv_obj_create(scr);
-    lv_obj_set_size(s_dlg_box, 336, 90);
-    lv_obj_align(s_dlg_box, LV_ALIGN_BOTTOM_MID, 0, -76);
+    lv_obj_set_size(s_dlg_box, 300, 84);
+    lv_obj_align(s_dlg_box, LV_ALIGN_TOP_MID, 0, 62);      /* above the characters instead of on top of them */
     lv_obj_set_style_bg_color(s_dlg_box, lv_color_hex(0xFFFBEB), 0);
     lv_obj_set_style_border_color(s_dlg_box, lv_color_hex(0xDC2626), 0);
     lv_obj_set_style_border_width(s_dlg_box, 3, 0);
@@ -3146,7 +3190,7 @@ void app_main(void) {
 
     s_dlg_body = lv_label_create(s_dlg_box);
     lv_label_set_long_mode(s_dlg_body, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(s_dlg_body, 304);
+    lv_obj_set_width(s_dlg_body, 276);
     lv_obj_set_style_text_color(s_dlg_body, lv_color_hex(0x1E293B), 0);
     lv_obj_set_style_text_font(s_dlg_body, &togepi_font_tc_16, 0);
     lv_obj_align(s_dlg_body, LV_ALIGN_TOP_LEFT, 0, 24);

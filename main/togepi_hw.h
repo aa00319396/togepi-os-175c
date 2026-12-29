@@ -65,17 +65,14 @@ void togepi_hw_audio_hold(bool hold);
 void togepi_hw_play_speech(const uint8_t *ulaw16k, size_t len);
 void togepi_hw_stop_speech(void);
 bool togepi_hw_speech_busy(void);
-void togepi_hw_play_voice_memo(void);
 
 /* Dual microphone, 16kHz mono mix. Blocking: worker task only */
 bool togepi_hw_mic_open(void);
 bool togepi_hw_mic_read(int16_t *out, int samples);
 void togepi_hw_mic_close(void);
 
-/* Motion, steps, 2FA */
-bool togepi_hw_get_accel_mg(float *ax, float *ay, float *az);
+/* Motion */
 uint32_t togepi_hw_take_steps(void);
-bool togepi_hw_compute_totp(uint32_t *code_out, uint32_t *secs_left);
 
 #ifdef __cplusplus
 }

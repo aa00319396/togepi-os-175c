@@ -12,8 +12,6 @@ typedef enum {
     CLOUD_JOB_ONLINE,
     CLOUD_JOB_SYNC,
     CLOUD_JOB_VOICE,
-    CLOUD_JOB_MEMO,
-    CLOUD_JOB_DB_METER,
 } cloud_job_t;
 
 void togepi_cloud_init(void);
@@ -61,9 +59,3 @@ typedef struct {
     char tasks[5][80];
 } agenda_t;
 void togepi_agenda_get(agenda_t *out);
-
-/* ---- Microphone tools ---- */
-void togepi_db_meter_enable(bool on);
-float togepi_db_meter_value(void);
-typedef enum { MEMO_IDLE = 0, MEMO_RECORDING, MEMO_SAVED, MEMO_FAILED } memo_state_t;
-memo_state_t togepi_memo_state(void);

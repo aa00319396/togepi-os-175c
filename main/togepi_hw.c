@@ -567,7 +567,6 @@ static esp_err_t portal_get_handler(httpd_req_t *req) {
         "<label>Wi-Fi 密碼<input name='pass' type='password' maxlength='64'></label>"
         "<label>Google 雲端橋接網址<input name='url' maxlength='239' placeholder='https://script.google.com/macros/s/.../exec'></label>"
         "<label>橋接密碼（DEVICE_SECRET）<input name='secret' type='password' maxlength='63'></label>"
-        "<label>兩步驟驗證金鑰（選填）<input name='totp' type='password' maxlength='79'></label>"
         "<small>留空的欄位會保留原本的設定。</small>"
         "<button type='submit'>儲存並連線</button></form></body></html>";
     char st[96];
@@ -592,16 +591,16 @@ static esp_err_t portal_post_handler(httpd_req_t *req) {
         if (r <= 0) { free(buf); return ESP_FAIL; }
         got += r;
     }
-    static const struct { const char *key; size_t cap; } F[4] = { {"url", 240}, {"secret", 64}, {"totp", 80}, {"ssid", 33} };
+    static const struct { const char *key; size_t cap; } F[3] = { {"url", 240}, {"secret", 64}, {"ssid", 33} };
     char val[240];
     bool new_ssid = false;
     nvs_handle_t h;
     if (nvs_open("togepi_net", NVS_READWRITE, &h) == ESP_OK) {
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
             url_decode_field(buf, F[i].key, val, F[i].cap);
             if (!val[0]) continue;
             nvs_set_str(h, F[i].key, val);
-            if (i == 3) {
+            if (i == 2) {
                 new_ssid = true;
                 url_decode_field(buf, "pass", val, 65);
                 nvs_set_str(h, "pass", val);
@@ -774,11 +773,9 @@ void togepi_hw_get_status(hw_status_t *out) {
 #undef M_PI
 #endif
 #include "qmi8658.h"
-#include "mbedtls/md.h"
 
 static qmi8658_dev_t s_imu;
 static bool s_imu_ok = false;
-static float s_ax_mg = 0.0f, s_ay_mg = 0.0f, s_az_mg = 1000.0f;
 static esp_codec_dev_handle_t s_mic = NULL;
 
 static void imu_init_and_poll_task(void *arg) {
@@ -804,7 +801,6 @@ static void imu_init_and_poll_task(void *arg) {
     while (1) {
         float x = 0, y = 0, z = 1000.0f;
         if (qmi8658_read_accel(&s_imu, &x, &y, &z) == ESP_OK) {
-            s_ax_mg = x; s_ay_mg = y; s_az_mg = z;
             s_tilt_x = fmaxf(-1.0f, fminf(1.0f, x / 700.0f));
             s_tilt_y = fmaxf(-1.0f, fminf(1.0f, y / 700.0f));
             float mag = sqrtf(x * x + y * y + z * z);
@@ -853,13 +849,6 @@ uint32_t togepi_hw_take_steps(void) {
     return d;
 }
 
-bool togepi_hw_get_accel_mg(float *ax, float *ay, float *az) {
-    if (ax) *ax = s_ax_mg;
-    if (ay) *ay = s_ay_mg;
-    if (az) *az = s_az_mg;
-    return s_imu_ok;
-}
-
 /* ==================== ES7210 DUAL MIC (both microphones mixed) ==================== */
 static int s_mic_ch = 1;
 
@@ -891,56 +880,6 @@ bool togepi_hw_mic_read(int16_t *out, int samples) {
 }
 
 void togepi_hw_mic_close(void) { if (s_mic) esp_codec_dev_close(s_mic); }
-
-void togepi_hw_play_voice_memo(void) {
-    if (!s_audio_q || s_muted || s_audio_hold || s_speech_on) return;
-    audio_cmd_t cmd = { .kind = AUD_WAV };
-    strncpy(cmd.wav_path, "/assets/memo.wav", sizeof(cmd.wav_path) - 1);
-    xQueueOverwrite(s_audio_q, &cmd);
-}
-
-/* ==================== OFFLINE TOTP 2FA AUTHENTICATOR (RFC 6238 HMAC-SHA1) ==================== */
-static int base32_decode(const char *in, uint8_t *out, int cap) {
-    uint32_t acc = 0;
-    int bits = 0, n = 0;
-    for (; *in; in++) {
-        int v;
-        char c = *in;
-        if (c >= 'a' && c <= 'z') v = c - 'a';
-        else if (c >= 'A' && c <= 'Z') v = c - 'A';
-        else if (c >= '2' && c <= '7') v = c - '2' + 26;
-        else continue;
-        acc = (acc << 5) | (uint32_t)v;
-        bits += 5;
-        if (bits >= 8) { bits -= 8; if (n < cap) out[n++] = (uint8_t)(acc >> bits); }
-    }
-    return n;
-}
-
-/* Returns false when no key was entered on the setup page or the clock is not set yet */
-bool togepi_hw_compute_totp(uint32_t *code_out, uint32_t *secs_left) {
-    char b32[80] = {0};
-    uint8_t key[48];
-    size_t bl = sizeof(b32);
-    nvs_handle_t h;
-    if (nvs_open("togepi_net", NVS_READONLY, &h) != ESP_OK) return false;
-    esp_err_t r = nvs_get_str(h, "totp", b32, &bl);
-    nvs_close(h);
-    int klen = (r == ESP_OK) ? base32_decode(b32, key, sizeof(key)) : 0;
-    uint64_t now_s = (uint64_t)time(NULL);
-    if (klen < 5 || now_s < 1700000000ULL) return false;
-    if (secs_left) *secs_left = 30U - (uint32_t)(now_s % 30ULL);
-    uint64_t step = now_s / 30ULL;
-    uint8_t msg[8];
-    for (int i = 7; i >= 0; i--) { msg[i] = (uint8_t)(step & 0xFF); step >>= 8; }
-    uint8_t hmac[20] = {0};
-    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), key, (size_t)klen, msg, sizeof(msg), hmac);
-    int off = hmac[19] & 0x0F;
-    uint32_t bin = ((uint32_t)(hmac[off] & 0x7F) << 24) | ((uint32_t)hmac[off+1] << 16) |
-                   ((uint32_t)hmac[off+2] << 8) | (uint32_t)hmac[off+3];
-    if (code_out) *code_out = bin % 1000000U;
-    return true;
-}
 
 bool togepi_hw_init(void) {
     setenv("TZ", "CST-8", 1);

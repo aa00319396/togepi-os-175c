@@ -1,5 +1,5 @@
 /**
- * TogepiOS cloud worker: voice assistant, agenda sync, microphone tools.
+ * TogepiOS cloud worker: voice assistant, agenda sync.
  *
  * Voice round trip (Google Apps Script bridge -> Gemini):
  *   microphone -> action=voice (WAV)  -> {heard, reply, cmd, arg, follow}
@@ -50,10 +50,6 @@ static volatile uint32_t s_voice_gen = 0;       /* bumped on start/cancel: older
 static volatile bool s_finish_now = false;
 
 static agenda_t s_agenda;
-static volatile bool s_db_on = false;
-static volatile float s_db = 40.0f;
-static volatile memo_state_t s_memo = MEMO_IDLE;
-
 static void lock(void)   { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
 
@@ -478,54 +474,17 @@ static void run_sync(void) {
 }
 void togepi_agenda_get(agenda_t *out) { lock(); *out = s_agenda; unlock(); }
 
-/* ==================== MICROPHONE TOOLS ==================== */
-static void run_db_meter(void) {
-    static int16_t f[FRAME];
-    if (!s_db_on || !togepi_hw_mic_open()) return;
-    for (int i = 0; i < 4; i++) togepi_hw_mic_read(f, FRAME);
-    while (s_db_on && uxQueueMessagesWaiting(s_jobs) == 0) {
-        if (!togepi_hw_mic_read(f, FRAME)) break;
-        float rms = frame_rms(f, FRAME);
-        float db = rms > 1.0f ? 20.0f * log10f(rms) + 6.0f : 30.0f;   /* estimate, not calibrated */
-        db = fmaxf(30.0f, fminf(105.0f, db));
-        s_db += (db - s_db) * (db > s_db ? 0.5f : 0.15f);
-    }
-    togepi_hw_mic_close();
-}
-void togepi_db_meter_enable(bool on) {
-    if (on && !s_db_on) { s_db_on = true; togepi_cloud_post(CLOUD_JOB_DB_METER); }
-    else if (!on) s_db_on = false;
-}
-float togepi_db_meter_value(void) { return s_db; }
-
-static void run_memo(void) {
-    const uint32_t bytes = 4 * MIC_RATE * 2;
-    int16_t *pcm = (int16_t *)(s_audio + WAV_HDR);
-    vTaskDelay(pdMS_TO_TICKS(250));
-    togepi_hw_audio_hold(true);
-    bool ok = togepi_hw_mic_open();
-    if (ok) {
-        static int16_t f[FRAME];
-        for (int i = 0; i < 4; i++) togepi_hw_mic_read(f, FRAME);
-        for (uint32_t i = 0; ok && i < bytes / 2; i += FRAME) ok = togepi_hw_mic_read(pcm + i, FRAME);
-        togepi_hw_mic_close();
-    }
-    togepi_hw_audio_hold(false);
-    if (ok) {
-        wav_header(s_audio, bytes);
-        FILE *fp = fopen("/assets/memo.wav", "wb");
-        ok = fp && fwrite(s_audio, 1, WAV_HDR + bytes, fp) == WAV_HDR + bytes;
-        if (fp) fclose(fp);
-    }
-    s_memo = ok ? MEMO_SAVED : MEMO_FAILED;
-}
-memo_state_t togepi_memo_state(void) {
-    memo_state_t m = s_memo;
-    if (m == MEMO_SAVED || m == MEMO_FAILED) s_memo = MEMO_IDLE;
-    return m;
-}
-
 /* ==================== WORKER ==================== */
+/* v2.2 dropped the 2FA codes and voice memos: do not leave the key or a recording on the device */
+static void forget_removed_features(void) {
+    nvs_handle_t h;
+    if (nvs_open("togepi_net", NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_erase_key(h, "totp") == ESP_OK) nvs_commit(h);
+        nvs_close(h);
+    }
+    remove("/assets/memo.wav");
+}
+
 static void worker(void *arg) {
     (void)arg;
     cloud_job_t job;
@@ -540,21 +499,18 @@ static void worker(void *arg) {
             continue;
         }
         switch (job) {
-            case CLOUD_JOB_BOOT:           togepi_ancs_start(); togepi_hw_wifi_boot(); break;
+            case CLOUD_JOB_BOOT:           forget_removed_features(); togepi_ancs_start(); togepi_hw_wifi_boot(); break;
             case CLOUD_JOB_OPEN_PORTAL:    togepi_hw_start_wifi_portal(); break;
             case CLOUD_JOB_APPLY_WIFI:     togepi_hw_apply_wifi_creds(); break;
             case CLOUD_JOB_PORTAL_TIMEOUT: togepi_hw_portal_timeout(); break;
             case CLOUD_JOB_ONLINE:         togepi_ancs_start(); /* fall through */
             case CLOUD_JOB_SYNC:           last_sync_us = esp_timer_get_time(); run_sync(); break;
             case CLOUD_JOB_VOICE:          run_voice(); break;
-            case CLOUD_JOB_MEMO:           run_memo(); break;
-            case CLOUD_JOB_DB_METER:       run_db_meter(); break;
         }
     }
 }
 
 void togepi_cloud_post(cloud_job_t job) {
-    if (job == CLOUD_JOB_MEMO) s_memo = MEMO_RECORDING;
     if (s_jobs) xQueueSend(s_jobs, &job, 0);
 }
 

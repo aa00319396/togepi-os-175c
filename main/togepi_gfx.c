@@ -423,3 +423,41 @@ void tgfx_fill_circle(int cx, int cy, int radius, uint8_t r, uint8_t g, uint8_t 
         if (q >= 0 && q < SCREEN_W) row[q] = blend565(row[q], col, edge);
     }
 }
+
+void tgfx_fill_round_rect(int x, int y, int w, int h, int rad, uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) {
+    if (!s_fb) return;
+    if (rad * 2 > h) rad = h / 2;
+    uint16_t col = tgfx_rgb565(r, g, b);
+    for (int j = 0; j < h; j++) {
+        int py = y + j;
+        if (py < 0 || py >= SCREEN_H) continue;
+        int dy = j < rad ? rad - j : j >= h - rad ? j - (h - rad) + 1 : 0;
+        float in = dy ? rad - sqrtf((float)(rad * rad - dy * dy)) : 0.0f;
+        int full = (int)ceilf(in);
+        uint8_t edge = (uint8_t)((full - in) * alpha);
+        uint16_t *row = &s_fb[py * SCREEN_W];
+        for (int i = full; i < w - full; i++) {
+            int px = x + i;
+            if (px >= 0 && px < SCREEN_W) row[px] = blend565(row[px], col, alpha);
+        }
+        if (full > 0) {
+            int l = x + full - 1, q = x + w - full;
+            if (l >= 0 && l < SCREEN_W) row[l] = blend565(row[l], col, edge);
+            if (q >= 0 && q < SCREEN_W) row[q] = blend565(row[q], col, edge);
+        }
+    }
+}
+
+void tgfx_iris(int radius) {
+    if (!s_fb) return;
+    for (int y = 0; y < SCREEN_H; y++) {
+        int dy = y - SCREEN_H / 2, in = radius * radius - dy * dy;
+        int half = in > 0 ? (int)sqrtf((float)in) : 0;
+        int l = SCREEN_W / 2 - half, r = SCREEN_W / 2 + half;
+        if (l < 0) l = 0;
+        if (r > SCREEN_W) r = SCREEN_W;
+        uint16_t *row = &s_fb[y * SCREEN_W];
+        memset(row, 0, l * sizeof(uint16_t));
+        memset(row + r, 0, (SCREEN_W - r) * sizeof(uint16_t));
+    }
+}

@@ -9,7 +9,7 @@ cJSON*cJSON_GetObjectItem(const cJSON*o,const char*k){if(!o)return 0;for(cJSON*c
 cJSON*cJSON_Parse(const char*s){if(*s!='{')return 0;cJSON*o=mk(0,0,0);cJSON**t=&o->child;s++;while(*s&&*s!='}'){char k[64]={0},v[600]={0};s=strchr(s,'"');if(!s)break;const char*e=strchr(s+1,'"');memcpy(k,s+1,e-s-1);s=strchr(e,':')+1;int ty=0;if(*s=='"'){e=strchr(s+1,'"');memcpy(v,s+1,e-s-1);ty=1;s=e+1;}else{ty=!strncmp(s,"true",4)?2:0;while(*s&&*s!=','&&*s!='}')s++;}*t=mk(ty,k,v);t=&(*t)->next;}return o;}
 size_t sim_free=6000000;static int64_t us=1;int64_t esp_timer_get_time(void){return us;} void vTaskDelay(uint32_t ms){us+=ms*1000;} int xTaskCreate(void(*f)(void*),const char*n,uint32_t s,void*a,int p,void*h){(void)worker;return 1;}
 QueueHandle_t xQueueCreate(int a,int b){return (void*)1;}static int posted=-1;int xQueueSend(QueueHandle_t q,const void*d,uint32_t w){posted=*(const int*)d;return 1;}int xQueueReceive(QueueHandle_t q,void*d,uint32_t w){return 0;}int uxQueueMessagesWaiting(QueueHandle_t q){return 0;}
-int nvs_open(const char*a,int m,int*h){*h=1;return 0;}void nvs_close(int h){} static bool haveurl=true;
+int nvs_open(const char*a,int m,int*h){*h=1;return 0;}void nvs_close(int h){} int nvs_commit(int h){return 0;} int nvs_erase_key(int h,const char*k){return -1;} static bool haveurl=true;
 int nvs_get_str(int h,const char*k,char*o,size_t*n){if(!strcmp(k,"url")&&haveurl){strcpy(o,"https://script.google.com/x/exec");return 0;}if(!strcmp(k,"secret")){strcpy(o,"pw");return 0;}return -1;}
 int esp_crt_bundle_attach(void*c){return 0;}
 static const char*B="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
