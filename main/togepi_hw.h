@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "lvgl.h"
 
@@ -14,15 +15,19 @@ typedef enum {
     HW_EVT_BOOT_LONG,
     HW_EVT_PWR_SHORT,
     HW_EVT_PWR_LONG,
-    HW_EVT_SHAKE_STEP,
-    HW_EVT_LIFT_WAKE
+    HW_EVT_SHAKE,
+    HW_EVT_LIFT_WAKE,
+    HW_EVT_FACE_DOWN
 } hw_event_t;
 
 typedef struct {
     int battery_pct;
     bool usb_plugged;
     bool wifi_connected;
+    bool wifi_saved;
+    bool portal_on;
     bool ble_connected;
+    bool charging;
     bool screen_on;
     int brightness;
     float tilt_x;
@@ -46,16 +51,31 @@ bool togepi_hw_is_muted(void);
 hw_event_t togepi_hw_poll_event(void);
 void togepi_hw_get_status(hw_status_t *out);
 
+/* Wi-Fi: call these from the cloud worker task (togepi_cloud_post), not from LVGL callbacks */
+void togepi_hw_wifi_boot(void);
 void togepi_hw_start_wifi_portal(void);
-void togepi_hw_sync_cloud_async(void);
-const char *togepi_hw_get_last_cloud_reply(void);
+void togepi_hw_apply_wifi_creds(void);
+void togepi_hw_portal_timeout(void);
+void togepi_hw_wifi_kick(void);
 
-/* Squeezing 100% of Waveshare 1.75C hardware: QMI8658 IMU, ES7210 Dual Mic, TOTP 2FA */
-bool togepi_hw_get_accel_mg(float *ax, float *ay, float *az);
-float togepi_hw_sample_db(void);
-bool togepi_hw_record_voice_memo(int seconds);
+/* Speaker */
+void togepi_hw_set_volume(int percent);
+int  togepi_hw_get_volume(void);
+void togepi_hw_audio_hold(bool hold);
+void togepi_hw_play_speech(const uint8_t *ulaw16k, size_t len);
+void togepi_hw_stop_speech(void);
+bool togepi_hw_speech_busy(void);
 void togepi_hw_play_voice_memo(void);
-uint32_t togepi_hw_compute_totp(uint32_t *secs_left);
+
+/* Dual microphone, 16kHz mono mix. Blocking: worker task only */
+bool togepi_hw_mic_open(void);
+bool togepi_hw_mic_read(int16_t *out, int samples);
+void togepi_hw_mic_close(void);
+
+/* Motion, steps, 2FA */
+bool togepi_hw_get_accel_mg(float *ax, float *ay, float *az);
+uint32_t togepi_hw_take_steps(void);
+bool togepi_hw_compute_totp(uint32_t *code_out, uint32_t *secs_left);
 
 #ifdef __cplusplus
 }

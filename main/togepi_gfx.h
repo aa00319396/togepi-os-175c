@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "lvgl.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,8 +15,8 @@ bool tgfx_init(void);
 uint16_t *tgfx_framebuffer(void);
 
 void tgfx_clear(uint16_t rgb565);
-bool tgfx_blit_bg(const char *key);
-void tgfx_tint_screen(uint8_t r, uint8_t g, uint8_t b, uint8_t alpha);
+bool tgfx_blit_bg(const char *key);   /* add "#n" to the key for the night version */
+const lv_image_dsc_t *tgfx_icon(const char *key, int cell, int px);
 
 void tgfx_blit_grounded(
     const char *key,

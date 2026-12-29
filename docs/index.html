@@ -52,7 +52,7 @@
 </head>
 <body>
   <div class="card">
-    <div class="badge"><span class="lens"></span> Pokédex OS v1.0 · 一鍵無腦安裝</div>
+    <div class="badge"><span class="lens"></span> Pokédex OS v1.9 · 一鍵無腦安裝</div>
     <h1>波克比 × 洛托姆遊戲機燒錄器</h1>
     <p class="sub">專用硬體：<b>Waveshare ESP32-S3-Touch-AMOLED-1.75C</b><br/>免裝軟體、免寫程式碼、免開終端機，插線按一顆按鈕就完成！</p>
 
@@ -62,14 +62,14 @@
       <div>🎀 親密度進化＋家族小夥伴</div>
       <div>⚡ 揮指丟精靈球召喚特效</div>
       <div>🔋 19.6 小時省電＋抬手亮屏</div>
-      <div>🎙️ 雙麥錄音＋分貝計＋2FA</div>
+      <div>🎙️ 語音助手＋iPhone 通知</div>
     </div>
 
     <ol>
       <li>用電腦上的 <b>Chrome</b> 或 <b>Edge</b> 瀏覽器打開本頁（手機無法透過 USB 燒錄）。</li>
       <li>用「<b>可傳輸資料</b>」的 Type-C 線把波克比遊戲機插上電腦。</li>
       <li>點下方大按鈕 → 在跳出的視窗選取 <b>USB JTAG / Serial</b> 裝置並點「連線」。</li>
-      <li>點 <b>Install TogepiOS</b>，等待約 40 秒跑到 100% 自動重開機，螢幕亮起就能開始養波克比！</li>
+      <li>點 <b>Install TogepiOS</b>，詢問是否清除（Erase device）時，<b>更新請不要勾選</b>，寵物存檔和 Wi-Fi 設定才會保留。跑到 100% 會自動重開機。</li>
     </ol>
 
     <esp-web-install-button manifest="./manifest.json">
@@ -78,8 +78,9 @@
 
     <div class="note">
       <b>💡 小提醒：</b><br/>
-      • 若跳出的清單找不到裝置：<b>按住機身側面 BOOT 鍵不放 → 插上 Type-C 線 → 放開 BOOT 鍵</b>，再點一次安裝鈕即可！<br/>
-      • 安裝完成開機後，點上方紅框進圖鑑 → <b>Wi-Fi AP</b>，用 iPhone 連上 <code>TogepiOS-175C</code> 打開 <code>192.168.4.1</code> 即可綁定手機熱點與 Google 日曆/Gmail/Gemini！
+      • 找不到裝置或連線失敗：長按 <b>PWR</b> 6～8 秒關機 → 按住 <b>BOOT</b> 不放 → 短按 <b>PWR</b> → 放開 <b>BOOT</b>，再按一次安裝。<br/>
+      • 裝好後長按 <b>BOOT</b> →「設定」→「設定 Wi-Fi」，手機連上 <code>TogepiOS-175C</code>，打開 <code>192.168.4.1</code> 填入 Wi-Fi 和雲端橋接網址。<br/>
+      • 沒有 Chrome 或 Edge？下載 <a href="./TogepiOS_OneClick.zip" style="color:#fbbf24">離線一鍵燒錄包</a>，解壓縮後點兩下執行。
     </div>
   </div>
 </body>

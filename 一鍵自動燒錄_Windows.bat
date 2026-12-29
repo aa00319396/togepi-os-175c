@@ -1,37 +1,62 @@
 @echo off
 chcp 65001 >nul
-title TogepiOS 一鍵自動燒錄工具 (Waveshare ESP32-S3-Touch-AMOLED-1.75C)
-echo ============================================================
-echo   🐣 波克比 2.5D × 洛托姆 Gemini — Windows 一鍵自動安裝程式
-echo ============================================================
+title TogepiOS 一鍵燒錄
+cd /d "%~dp0"
+echo ==============================================
+echo   TogepiOS v1.9 一鍵燒錄（Windows）
+echo ==============================================
 echo.
-echo [1/3] 檢查燒錄檔 web_flasher\togepios_merged.bin ...
-if not exist "%~dp0web_flasher\togepios_merged.bin" (
-  echo ❌ 找不到 web_flasher\togepios_merged.bin！
-  echo    請先由 Codex / ESP-IDF 編譯產出合併燒錄檔 togepios_merged.bin 後再執行。
-  pause
-  exit /b 1
-)
-
-echo [2/3] 檢查 esptool 燒錄引擎（若未安裝將自動下載）...
+if not exist "firmware\togepi_os.bin" goto nofile
+set "ESPTOOL="
+if exist "esptool.exe" set "ESPTOOL=esptool.exe"
+if defined ESPTOOL goto ask
 python -m esptool version >nul 2>&1
-if errorlevel 1 (
-  pip install --quiet esptool
-)
+if errorlevel 1 python -m pip install --quiet "esptool<5"
+python -m esptool version >nul 2>&1
+if errorlevel 1 goto notool
+set "ESPTOOL=python -m esptool"
 
-echo [3/3] 自動偵測 USB Type-C 連接中的 ESP32-S3 開發板並寫入韌體...
-echo      （若偵測不到：請按住機身側面 BOOT 鍵再插上 Type-C 線後放開）
+:ask
+echo 請用「可傳輸資料」的 Type-C 線接上裝置。
 echo.
-python -m esptool --chip esp32s3 --baud 921600 --before default_reset --after hard_reset write_flash -z --flash_mode qio --flash_freq 80m --flash_size 32MB 0x0 "%~dp0web_flasher\togepios_merged.bin"
+echo   [1] 更新，保留寵物存檔和 Wi-Fi 設定（建議）
+echo   [2] 全新安裝，清除所有資料
+echo.
+set "MODE=1"
+set /p "MODE=請輸入 1 或 2，直接按 Enter 為 1："
+if not "%MODE%"=="2" goto flash
+echo.
+echo 正在清除裝置...
+%ESPTOOL% --chip esp32s3 erase_flash
+if errorlevel 1 goto fail
 
-if errorlevel 1 (
-  echo.
-  echo ❌ 燒錄未完成，請確認使用的是「可傳輸資料的 Type-C 線」並重試一次。
-) else (
-  echo.
-  echo ============================================================
-  echo   🎉 燒錄成功！請拔掉或重新開機，用 iPhone 掃描螢幕 QR Code
-  echo      連上手機熱點 Wi-Fi 與藍牙即可開始養波克比！
-  echo ============================================================
-)
+:flash
+echo.
+echo 正在寫入，約需 2 到 5 分鐘，請不要拔線...
+%ESPTOOL% --chip esp32s3 --baud 921600 --before default_reset --after hard_reset write_flash -z --flash_mode keep --flash_freq keep --flash_size keep 0x0 firmware\bootloader.bin 0x8000 firmware\partition-table.bin 0x10000 firmware\togepi_os.bin 0x610000 firmware\assets.bin
+if errorlevel 1 goto fail
+echo.
+echo 燒錄成功！裝置會自動重新開機。
 pause
+exit /b 0
+
+:fail
+echo.
+echo 燒錄沒有完成，請這樣做再試一次：
+echo   1. 長按 PWR 6 到 8 秒完全關機
+echo   2. 按住 BOOT 不放，短按 PWR 開機，再放開 BOOT
+echo   3. 關閉其他正在使用裝置的瀏覽器分頁，重新執行本檔
+pause
+exit /b 1
+
+:nofile
+echo 找不到 firmware 資料夾。請下載完整的一鍵燒錄包並先解壓縮：
+echo https://aa00319396.github.io/togepi-os-175c/
+pause
+exit /b 1
+
+:notool
+echo 找不到燒錄工具。請改用網頁燒錄器（Chrome 或 Edge）：
+echo https://aa00319396.github.io/togepi-os-175c/
+pause
+exit /b 1

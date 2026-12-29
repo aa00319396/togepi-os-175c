@@ -18,7 +18,9 @@ static const char *TAG = "TogepiGFX";
 
 #define SCREEN_W 466
 #define SCREEN_H 466
-#define CACHE_SLOTS 20
+#define CACHE_SLOTS 24
+#define CACHE_BUDGET (3200 * 1024)      /* PSRAM kept for sheets */
+#define PSRAM_RESERVE (500 * 1024)      /* always left free for TLS, Wi-Fi and icons */
 
 typedef struct __attribute__((packed)) {
     uint8_t  magic;
@@ -37,11 +39,14 @@ typedef struct {
     uint16_t *rgb;    /* PSRAM pointer */
     uint8_t  *alpha;  /* PSRAM pointer (NULL for RGB565 backgrounds) */
     uint32_t last_use;
+    size_t   bytes;
 } cached_sheet_t;
 
 static uint16_t *s_fb = NULL;
 static cached_sheet_t s_cache[CACHE_SLOTS];
 static uint32_t s_use_counter = 1;
+static size_t s_cache_bytes = 0;
+static int16_t s_span[SCREEN_H];         /* first visible column of each row on the round panel */
 
 bool tgfx_init(void) {
     if (s_fb) return true;
@@ -51,6 +56,11 @@ bool tgfx_init(void) {
         return false;
     }
     memset(s_cache, 0, sizeof(s_cache));
+    for (int y = 0; y < SCREEN_H; y++) {
+        float dy = y - 232.5f, in = 235.0f * 235.0f - dy * dy;
+        int half = in > 0 ? (int)sqrtf(in) + 1 : 0;
+        s_span[y] = (int16_t)(half >= 233 ? 0 : 233 - half);
+    }
     ESP_LOGI(TAG, "PSRAM 466x466 RGB565 canvas ready (%u KB)", (unsigned)(SCREEN_W * SCREEN_H * 2 / 1024));
     return true;
 }
@@ -71,64 +81,6 @@ static const sprite_sheet_meta_t *find_meta(const char *key) {
     return NULL;
 }
 
-static cached_sheet_t *load_sheet(const char *key) {
-    for (int i = 0; i < CACHE_SLOTS; i++) {
-        if (s_cache[i].rgb && strcmp(s_cache[i].key, key) == 0) {
-            s_cache[i].last_use = ++s_use_counter;
-            return &s_cache[i];
-        }
-    }
-    /* Find free or LRU slot */
-    int victim = 0;
-    uint32_t oldest = UINT32_MAX;
-    for (int i = 0; i < CACHE_SLOTS; i++) {
-        if (!s_cache[i].rgb) { victim = i; break; }
-        if (s_cache[i].last_use < oldest) { oldest = s_cache[i].last_use; victim = i; }
-    }
-    if (s_cache[victim].rgb) {
-        free(s_cache[victim].rgb);
-        s_cache[victim].rgb = NULL;
-        s_cache[victim].alpha = NULL;
-    }
-
-    char path[64];
-    snprintf(path, sizeof(path), "/assets/img/%s.bin", key);
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        ESP_LOGW(TAG, "Missing asset: %s", path);
-        return NULL;
-    }
-    lv9_bin_hdr_t hdr;
-    if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) || hdr.magic != 0x19) {
-        fclose(f);
-        return NULL;
-    }
-    size_t px_count = (size_t)hdr.w * hdr.h;
-    bool has_alpha = (hdr.cf == 0x14);
-    size_t total_bytes = px_count * (has_alpha ? 3 : 2);
-    uint8_t *buf = (uint8_t *)heap_caps_malloc(total_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) {
-        fclose(f);
-        return NULL;
-    }
-    size_t got = fread(buf, 1, total_bytes, f);
-    fclose(f);
-    if (got != total_bytes) {
-        free(buf);
-        return NULL;
-    }
-
-    strncpy(s_cache[victim].key, key, sizeof(s_cache[victim].key) - 1);
-    s_cache[victim].key[sizeof(s_cache[victim].key) - 1] = '\0';
-    s_cache[victim].w = hdr.w;
-    s_cache[victim].h = hdr.h;
-    s_cache[victim].cf = hdr.cf;
-    s_cache[victim].rgb = (uint16_t *)buf;
-    s_cache[victim].alpha = has_alpha ? (buf + px_count * 2) : NULL;
-    s_cache[victim].last_use = ++s_use_counter;
-    return &s_cache[victim];
-}
-
 static inline uint16_t blend565(uint16_t dst, uint16_t src, uint8_t a) {
     if (a >= 250) return src;
     if (a <= 4) return dst;
@@ -141,6 +93,82 @@ static inline uint16_t blend565(uint16_t dst, uint16_t src, uint8_t a) {
     return (uint16_t)((rr << 11) | (rg << 5) | rb);
 }
 
+static bool evict_oldest(void) {
+    int v = -1;
+    for (int i = 0; i < CACHE_SLOTS; i++)
+        if (s_cache[i].rgb && (v < 0 || s_cache[i].last_use < s_cache[v].last_use)) v = i;
+    if (v < 0) return false;
+    free(s_cache[v].rgb);
+    s_cache_bytes -= s_cache[v].bytes;
+    memset(&s_cache[v], 0, sizeof(s_cache[v]));
+    return true;
+}
+
+static cached_sheet_t *load_sheet(const char *key) {
+    for (int i = 0; i < CACHE_SLOTS; i++) {
+        if (s_cache[i].rgb && strcmp(s_cache[i].key, key) == 0) {
+            s_cache[i].last_use = ++s_use_counter;
+            return &s_cache[i];
+        }
+    }
+    /* "room_winter#n" = night version: tinted once here instead of on every frame */
+    const char *mark = strchr(key, '#');
+    char path[64];
+    snprintf(path, sizeof(path), "/assets/img/%.*s.bin", mark ? (int)(mark - key) : (int)strlen(key), key);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        ESP_LOGW(TAG, "Missing asset: %s", path);
+        return NULL;
+    }
+    lv9_bin_hdr_t hdr;
+    if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) || hdr.magic != 0x19 || !hdr.w || !hdr.h) {
+        fclose(f);
+        return NULL;
+    }
+    size_t px_count = (size_t)hdr.w * hdr.h;
+    bool has_alpha = (hdr.cf == 0x14);
+    size_t total_bytes = px_count * (has_alpha ? 3 : 2);
+
+    /* Make room: drop least recently used sheets until budget, slot and memory all fit */
+    int slot = -1;
+    uint8_t *buf = NULL;
+    while (1) {
+        slot = -1;
+        for (int i = 0; i < CACHE_SLOTS; i++) if (!s_cache[i].rgb) { slot = i; break; }
+        bool fits = s_cache_bytes + total_bytes <= CACHE_BUDGET &&
+                    heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > total_bytes + PSRAM_RESERVE;
+        if (slot >= 0 && fits) buf = (uint8_t *)heap_caps_malloc(total_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (buf || !evict_oldest()) break;
+    }
+    if (!buf) {
+        fclose(f);
+        ESP_LOGE(TAG, "No PSRAM for %s", path);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, total_bytes, f);
+    fclose(f);
+    if (got != total_bytes) {
+        free(buf);
+        return NULL;
+    }
+    if (mark && !has_alpha) {
+        uint16_t *px = (uint16_t *)buf, col = tgfx_rgb565(6, 12, 34);
+        for (size_t i = 0; i < px_count; i++) if (px[i]) px[i] = blend565(px[i], col, 130);
+    }
+
+    cached_sheet_t *c = &s_cache[slot];
+    snprintf(c->key, sizeof(c->key), "%s", key);
+    c->w = hdr.w;
+    c->h = hdr.h;
+    c->cf = hdr.cf;
+    c->rgb = (uint16_t *)buf;
+    c->alpha = has_alpha ? (buf + px_count * 2) : NULL;
+    c->bytes = total_bytes;
+    c->last_use = ++s_use_counter;
+    s_cache_bytes += total_bytes;
+    return c;
+}
+
 bool tgfx_blit_bg(const char *key) {
     if (!s_fb) return false;
     cached_sheet_t *sh = load_sheet(key);
@@ -148,16 +176,11 @@ bool tgfx_blit_bg(const char *key) {
         tgfx_clear(0x0000);
         return false;
     }
-    memcpy(s_fb, sh->rgb, SCREEN_W * SCREEN_H * sizeof(uint16_t));
-    return true;
-}
-
-void tgfx_tint_screen(uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) {
-    if (!s_fb || alpha == 0) return;
-    uint16_t col = tgfx_rgb565(r, g, b);
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        if (s_fb[i] != 0x0000) s_fb[i] = blend565(s_fb[i], col, alpha);
+    for (int y = 0; y < SCREEN_H; y++) {      /* corners outside the round panel are never copied */
+        int x = s_span[y];
+        memcpy(&s_fb[y * SCREEN_W + x], &sh->rgb[y * SCREEN_W + x], (SCREEN_W - 2 * x) * sizeof(uint16_t));
     }
+    return true;
 }
 
 static void draw_soft_shadow(int cx, int cy, int rx, int ry) {
@@ -278,16 +301,17 @@ void tgfx_blit_grounded(
 
 void tgfx_draw_arc_rim(float start_rad, float end_rad, float ratio, uint16_t color565) {
     if (!s_fb) return;
-    if (ratio < 0.05f) ratio = 0.05f;
+    if (ratio < 0.0f) ratio = 0.0f;
     if (ratio > 1.0f) ratio = 1.0f;
     float fill_end = start_rad + (end_rad - start_rad) * ratio;
     const float r_mid = 226.0f;
-    for (float a = start_rad; a <= end_rad; a += 0.008f) {
+    for (float a = start_rad; a <= end_rad; a += 0.004f) {
         uint16_t c = (a <= fill_end) ? color565 : tgfx_rgb565(55, 65, 81);
         float ca = cosf(a), sa = sinf(a);
-        for (int dr = -2; dr <= 2; dr++) {
-            int x = 233 + (int)((r_mid + dr) * ca);
-            int y = 233 + (int)((r_mid + dr) * sa);
+        for (int k = -4; k <= 4; k++) {          /* half-pixel steps: no gaps on diagonals */
+            float r = r_mid + k * 0.5f;
+            int x = (int)(233.5f + r * ca);
+            int y = (int)(233.5f + r * sa);
             if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) {
                 s_fb[y * SCREEN_W + x] = c;
             }
@@ -318,4 +342,47 @@ void tgfx_fill_rect_alpha(int x, int y, int w, int h, uint8_t r, uint8_t g, uint
             row[px] = blend565(row[px], col, alpha);
         }
     }
+}
+
+/* Menu icon: one cell of a sheet scaled to px * px, kept for the lifetime of the app */
+const lv_image_dsc_t *tgfx_icon(const char *key, int cell, int px) {
+    static struct { char id[28]; lv_image_dsc_t dsc; } icons[24];
+    static int count = 0;
+    char id[28];
+    snprintf(id, sizeof(id), "%s/%d/%d", key, cell, px);
+    for (int i = 0; i < count; i++) if (strcmp(icons[i].id, id) == 0) return &icons[i].dsc;
+    const sprite_sheet_meta_t *m = find_meta(key);
+    cached_sheet_t *sh = load_sheet(key);
+    if (count >= 24 || !m || !sh || !sh->alpha || cell < 0 || cell >= m->cell_count) return NULL;
+    uint8_t *buf = heap_caps_malloc(px * px * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return NULL;
+    uint16_t *rgb = (uint16_t *)buf;
+    uint8_t *al = buf + px * px * 2;
+    int ox = (cell % m->cols) * m->cw, oy = (cell / m->cols) * m->ch;
+    for (int y = 0; y < px; y++) {
+        for (int x = 0; x < px; x++) {
+            /* 2x2 average keeps the shrunken pixel art smooth */
+            uint32_t r = 0, g = 0, b = 0, a = 0;
+            for (int k = 0; k < 4; k++) {
+                int sx = ox + ((2 * x + (k & 1)) * m->cw) / (2 * px), sy = oy + ((2 * y + (k >> 1)) * m->ch) / (2 * px);
+                uint16_t c = sh->rgb[sy * sh->w + sx];
+                uint8_t ca = sh->alpha[sy * sh->w + sx];
+                r += ((c >> 11) & 31) * ca; g += ((c >> 5) & 63) * ca; b += (c & 31) * ca; a += ca;
+            }
+            rgb[y * px + x] = a ? (uint16_t)(((r / a) << 11) | ((g / a) << 5) | (b / a)) : 0;
+            al[y * px + x] = (uint8_t)(a / 4);
+        }
+    }
+    lv_image_dsc_t *d = &icons[count].dsc;
+    memset(d, 0, sizeof(*d));
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_RGB565A8;
+    d->header.w = px;
+    d->header.h = px;
+    d->header.stride = px * 2;
+    d->data_size = px * px * 3;
+    d->data = buf;
+    snprintf(icons[count].id, sizeof(icons[count].id), "%s", id);
+    count++;
+    return d;
 }

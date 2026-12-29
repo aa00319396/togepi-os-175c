@@ -49,8 +49,8 @@ jobs:
           cp build/assets.bin                          docs/assets.bin
           cat > docs/manifest.json <<'JSON'
           {
-            "name": "TogepiOS v1.0 (Waveshare 1.75C)",
-            "version": "1.0.0",
+            "name": "TogepiOS v1.9 (Waveshare 1.75C)",
+            "version": "1.9.0",
             "new_install_prompt_erase": true,
             "builds": [
               {
@@ -65,6 +65,18 @@ jobs:
             ]
           }
           JSON
+
+      - name: Package offline one-click flasher
+        continue-on-error: true   # the web flasher must still go out if this download fails
+        run: |
+          mkdir -p pack/firmware
+          cp docs/bootloader.bin docs/partition-table.bin docs/togepi_os.bin docs/assets.bin pack/firmware/
+          cp ./*_Windows.bat ./*_Mac.command pack/
+          chmod +x pack/*.command
+          curl -fsSL --retry 3 -o /tmp/esptool.zip https://github.com/espressif/esptool/releases/download/v4.8.1/esptool-v4.8.1-win64.zip
+          unzip -q -j /tmp/esptool.zip '*/esptool.exe' -d pack
+          (cd pack && zip -q -r ../docs/TogepiOS_OneClick.zip .)
+          ls -lh docs/TogepiOS_OneClick.zip
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
