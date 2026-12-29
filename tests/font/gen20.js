@@ -1,0 +1,2 @@
+const conv=require('lv_font_conv/lib/cli.js');const fs=require('fs');
+conv.run(['--font','tc.otf','--size','24','--bpp','4','--no-compress','--no-prefilter','--no-kerning','--format','lvgl','--lv-include','lvgl.h','--lv-fallback','togepi_font_tc_16','-r','0x20-0x7E','--symbols',fs.readFileSync('chars20.txt','utf8'),'-o','togepi_font_tc_20.c']).then(()=>console.log('ok')).catch(e=>{console.error(e);process.exit(1)});

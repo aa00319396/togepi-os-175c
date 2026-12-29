@@ -423,24 +423,3 @@ void tgfx_fill_circle(int cx, int cy, int radius, uint8_t r, uint8_t g, uint8_t 
         if (q >= 0 && q < SCREEN_W) row[q] = blend565(row[q], col, edge);
     }
 }
-
-/* Five-pointed star, tested per pixel against its outline */
-void tgfx_fill_star(int cx, int cy, int radius, uint8_t r, uint8_t g, uint8_t b) {
-    if (!s_fb || radius <= 0) return;
-    uint16_t col = tgfx_rgb565(r, g, b);
-    float vx[10], vy[10];
-    for (int i = 0; i < 10; i++) {
-        float a = -1.5708f + i * 0.62832f, d = (i & 1) ? radius * 0.48f : (float)radius;
-        vx[i] = cosf(a) * d;
-        vy[i] = sinf(a) * d;
-    }
-    for (int y = -radius; y <= radius; y++) {
-        for (int x = -radius; x <= radius; x++) {
-            bool in = false;
-            for (int i = 0, j = 9; i < 10; j = i++)
-                if ((vy[i] > y) != (vy[j] > y) && x < (vx[j] - vx[i]) * (y - vy[i]) / (vy[j] - vy[i]) + vx[i]) in = !in;
-            int px = cx + x, py = cy + y;
-            if (in && px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) s_fb[py * SCREEN_W + px] = col;
-        }
-    }
-}

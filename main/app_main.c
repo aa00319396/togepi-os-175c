@@ -31,7 +31,7 @@
 #include "togepi_cloud.h"
 #include "togepi_ancs.h"
 
-#define APP_VERSION "2.0"
+#define APP_VERSION "2.0.1"
 
 LV_FONT_DECLARE(togepi_font_tc_16);
 LV_FONT_DECLARE(togepi_font_tc_20);
@@ -56,9 +56,7 @@ typedef enum {
     MODE_FLASHLIGHT,
     MODE_MINI_BERRY,
     MODE_MINI_GUESS,
-    MODE_MINI_BUBBLE,
-    MODE_MINI_ECHO,
-    MODE_MINI_MARBLE
+    MODE_MINI_BUBBLE
 } stage_mode_t;
 
 typedef struct {
@@ -103,7 +101,7 @@ typedef struct {
     uint16_t streak;        /* days in a row */
     uint8_t  mission[3];
     uint8_t  mission_bonus;
-    uint8_t  best[5];       /* records: berry, guess, bubble, echo, marble */
+    uint8_t  best[5];       /* records: berry, guess, bubble; the last two are spare, kept so the save layout never changes */
 } save_state_t;
 
 static save_state_t g = {
@@ -181,7 +179,7 @@ typedef struct {
 static drop_t s_drops[12];
 static int   s_drop_cnt = 0;
 static int   s_mg_score = 0, s_mg_round = 1, s_mg_wins = 0, s_mg_phase = 0, s_mg_ans = 0, s_mg_pick = -1;
-static float s_mg_time = 24.0f, s_mg_px = 233.0f, s_mg_tx = 233.0f, s_mg_ty = 233.0f;
+static float s_mg_time = 24.0f, s_mg_px = 233.0f, s_mg_tx = 233.0f;
 static int64_t s_mg_spawn_ms = 0, s_mg_rev_ms = 0;
 
 /* LVGL UI objects */
@@ -623,13 +621,13 @@ static const ach_t ACH[12] = {
     { "等級 10", "升到 10 級" },          { "等級 30", "升到 30 級" },
     { "健走家", "累積走 10000 步" },      { "小富翁", "擁有 2000G" },
     { "七日之約", "連續照顧 7 天" },      { "任務達人", "全完成任務 10 天" },
-    { "記憶大師", "燈光記憶 8 關" },      { "滾珠高手", "星星彈珠 15 分" },
+    { "神準直覺", "左右猜 5 題全對" },    { "泡泡高手", "泡泡派對 25 分" },
     { "接果能手", "接樹果 25 分" },       { "最佳夥伴", "好感達到 255" },
 };
 
 static void check_achievements(void) {
     const bool ok[12] = { g.stage >= 2, g.stage >= 3, g.level >= 10, g.level >= 30, g.steps >= 10000, g.coins >= 2000,
-                          g.streak >= 7, g.missions_total >= 10, g.best[3] >= 8, g.best[4] >= 15, g.best[0] >= 25, g.friendship >= 255 };
+                          g.streak >= 7, g.missions_total >= 10, g.best[1] >= 5, g.best[2] >= 25, g.best[0] >= 25, g.friendship >= 255 };
     for (int i = 0; i < 12; i++) {
         if (!ok[i] || (g.ach & (1u << i))) continue;
         g.ach |= (uint16_t)(1u << i);
@@ -763,193 +761,6 @@ static void start_bubble_game(void) {
     show_toast("戳破泡泡！小心別點到霹靂電球！", 2400);
 }
 
-/* ================= ORIGINAL MINI-GAMES: LIGHT ECHO + STAR MARBLE ================= */
-/* Light Echo: four lamps play a growing melody, the player repeats it */
-static uint8_t s_le_seq[40];
-static int     s_le_len = 0, s_le_pos = 0, s_le_lit = -1;
-static bool    s_le_input = false;
-static int64_t s_le_next_ms = 0, s_le_off_ms = 0;
-static const int16_t  LE_X[4] = { 160, 306, 160, 306 }, LE_Y[4] = { 176, 176, 312, 312 };
-static const uint16_t LE_HZ[4] = { 523, 659, 784, 1047 };
-static const uint8_t  LE_RGB[4][3] = { { 248, 113, 113 }, { 250, 204, 21 }, { 74, 222, 128 }, { 96, 165, 250 } };
-
-static void le_light(int k, int ms) {
-    s_le_lit = k;
-    s_le_off_ms = now_ms() + ms;
-    togepi_hw_play_tone(LE_HZ[k], (uint32_t)(ms * 3 / 4));
-}
-
-static void le_grow(void) {
-    if (s_le_len < 40) s_le_seq[s_le_len++] = (uint8_t)(rand() % 4);
-    s_le_pos = 0;
-    s_le_input = false;
-    s_le_next_ms = now_ms() + 900;
-}
-
-static void start_echo_game(void) {
-    close_overlay();
-    go_room(); wake_pet(); hide_dialog();
-    s_mode = MODE_MINI_ECHO;
-    s_le_len = 0; s_le_lit = -1;
-    le_grow();
-    show_toast("記住燈光順序，再照著點！", 2400);
-}
-
-static void echo_tap(int x, int y) {
-    if (!s_le_input) return;
-    for (int k = 0; k < 4; k++) {
-        if (hypotf((float)(x - LE_X[k]), (float)(y - LE_Y[k])) > 66.0f) continue;
-        if (k != s_le_seq[s_le_pos]) {
-            togepi_hw_play_tone(160, 380);
-            int score = s_le_len - 1;
-            finish_game(3, score, score * 14, "燈光記憶");
-            return;
-        }
-        le_light(k, 240);
-        if (++s_le_pos >= s_le_len) le_grow();
-        return;
-    }
-}
-
-static void echo_frame(int64_t t) {
-    if (s_le_lit >= 0 && t >= s_le_off_ms) s_le_lit = -1;
-    if (!s_le_input && t >= s_le_next_ms && s_le_lit < 0) {
-        if (s_le_pos < s_le_len) {
-            int ms = 420 - s_le_len * 14;                 /* longer melodies play faster */
-            if (ms < 210) ms = 210;
-            le_light(s_le_seq[s_le_pos++], ms);
-            s_le_next_ms = t + ms + 120;
-        } else {
-            s_le_pos = 0;
-            s_le_input = true;
-        }
-    }
-    tgfx_clear(tgfx_rgb565(12, 16, 32));
-    tgfx_draw_arc_rim(-1.5708f, 4.7124f, (s_le_len - 1) / 12.0f, tgfx_rgb565(250, 204, 21));
-    for (int k = 0; k < 4; k++) {
-        bool on = (k == s_le_lit);
-        const uint8_t *c = LE_RGB[k];
-        if (on) tgfx_fill_circle(LE_X[k], LE_Y[k], 68, c[0], c[1], c[2], 80);
-        tgfx_fill_circle(LE_X[k], LE_Y[k], 58, on ? c[0] : c[0] / 4, on ? c[1] : c[1] / 4, on ? c[2] : c[2] / 4, 255);
-        /* k + 1 dots: the lamps can be told apart without colour */
-        for (int i = 0; i <= k; i++) tgfx_fill_circle(LE_X[k] - k * 9 + i * 18, LE_Y[k], 5, 255, 255, 255, on ? 255 : 120);
-    }
-    lv_obj_invalidate(s_canvas);
-}
-
-/* Star Marble: tilt the device (or hold a finger) to roll a marble to the stars, avoid the holes */
-static float   s_sm_x, s_sm_y, s_sm_vx, s_sm_vy, s_sm_ax0, s_sm_ay0;
-static int16_t s_sm_star[2], s_sm_hole[6][2];
-static int     s_sm_holes = 0;
-static bool    s_sm_touch = false;
-static int64_t s_sm_safe_ms = 0;
-#define SM_R 196.0f
-
-static bool sm_free(int x, int y, float gap) {
-    if (hypotf(x - s_sm_x, y - s_sm_y) < gap) return false;
-    if (hypotf(x - 233.0f, y - 233.0f) < 46.0f) return false;               /* the restart spot stays clear */
-    for (int i = 0; i < s_sm_holes; i++)
-        if (hypotf((float)(x - s_sm_hole[i][0]), (float)(y - s_sm_hole[i][1])) < 62.0f) return false;
-    return true;
-}
-static void sm_place(int16_t *out, float gap) {
-    int x = 233, y = 120;
-    for (int k = 0; k < 60; k++) {
-        float a = (rand() % 628) / 100.0f, r = 50.0f + rand() % 116;
-        x = 233 + (int)(cosf(a) * r);
-        y = 233 + (int)(sinf(a) * r);
-        if (sm_free(x, y, gap)) break;
-    }
-    out[0] = (int16_t)x;
-    out[1] = (int16_t)y;
-}
-
-static void start_marble_game(void) {
-    close_overlay();
-    go_room(); wake_pet(); hide_dialog();
-    s_mode = MODE_MINI_MARBLE;
-    s_mg_score = 0; s_mg_time = 45.0f; s_sm_holes = 0; s_sm_touch = false;
-    s_sm_x = s_sm_y = 233.0f; s_sm_vx = s_sm_vy = 0;
-    s_sm_safe_ms = now_ms() + 1200;
-    float az;
-    togepi_hw_get_accel_mg(&s_sm_ax0, &s_sm_ay0, &az);                       /* the current grip counts as level */
-    for (int i = 0; i < 2; i++) { sm_place(s_sm_hole[i], 90); s_sm_holes++; }
-    sm_place(s_sm_star, 80);
-    togepi_hw_play_tone(880, 60);
-    show_toast("傾斜機身滾彈珠，也能用手指帶路！", 2600);
-}
-
-static void marble_frame(int64_t t, float dt) {
-    s_mg_time -= dt;
-    if (s_mg_time <= 0) { finish_game(4, s_mg_score, s_mg_score * 12, "星星彈珠"); return; }
-    float ax = 0, ay = 0, az = 0, fx, fy;
-    if (s_sm_touch) {
-        fx = (s_mg_tx - s_sm_x) * 6.0f;
-        fy = (s_mg_ty - s_sm_y) * 6.0f;
-    } else {
-        togepi_hw_get_accel_mg(&ax, &ay, &az);
-        fx = -(ax - s_sm_ax0) * 1.5f;
-        fy = (ay - s_sm_ay0) * 1.5f;
-    }
-    fx = fmaxf(-700.0f, fminf(700.0f, fx));
-    fy = fmaxf(-700.0f, fminf(700.0f, fy));
-    float drag = 1.0f - 1.7f * dt;
-    s_sm_vx = (s_sm_vx + fx * dt) * drag;
-    s_sm_vy = (s_sm_vy + fy * dt) * drag;
-    s_sm_x += s_sm_vx * dt;
-    s_sm_y += s_sm_vy * dt;
-    float dx = s_sm_x - 233.0f, dy = s_sm_y - 233.0f, d = hypotf(dx, dy), lim = SM_R - 14.0f;
-    if (d > lim) {                                                          /* bounce off the round wall */
-        float nx = dx / d, ny = dy / d, vn = s_sm_vx * nx + s_sm_vy * ny;
-        s_sm_x = 233.0f + nx * lim;
-        s_sm_y = 233.0f + ny * lim;
-        if (vn > 0) {
-            s_sm_vx -= 1.6f * vn * nx;
-            s_sm_vy -= 1.6f * vn * ny;
-            if (vn > 90) togepi_hw_play_tone(300, 25);
-        }
-    }
-    if (hypotf(s_sm_x - s_sm_star[0], s_sm_y - s_sm_star[1]) < 30.0f) {
-        s_mg_score++;
-        togepi_hw_play_tone(1175, 60);
-        if (s_mg_score % 4 == 0 && s_sm_holes < 6) { sm_place(s_sm_hole[s_sm_holes], 90); s_sm_holes++; }
-        sm_place(s_sm_star, 80);
-    }
-    if (t > s_sm_safe_ms) {
-        for (int i = 0; i < s_sm_holes; i++) {
-            if (hypotf(s_sm_x - s_sm_hole[i][0], s_sm_y - s_sm_hole[i][1]) > 19.0f) continue;
-            togepi_hw_play_tone(170, 260);
-            s_mg_time -= 3.0f;
-            s_sm_x = s_sm_y = 233.0f; s_sm_vx = s_sm_vy = 0;
-            s_sm_touch = false;
-            s_sm_safe_ms = t + 1200;
-            break;
-        }
-    }
-
-    tgfx_clear(tgfx_rgb565(8, 12, 26));
-    tgfx_fill_circle(233, 233, (int)SM_R + 5, 71, 85, 105, 255);
-    tgfx_fill_circle(233, 233, (int)SM_R, 24, 38, 66, 255);
-    tgfx_fill_circle(233, 233, 22, 36, 54, 90, 255);
-    for (int i = 0; i < s_sm_holes; i++) {
-        tgfx_fill_circle(s_sm_hole[i][0], s_sm_hole[i][1], 23, 100, 116, 139, 255);
-        tgfx_fill_circle(s_sm_hole[i][0], s_sm_hole[i][1] + 2, 20, 2, 6, 14, 255);
-    }
-    int pulse = (int)(sinf(t * 0.007f) * 3.0f);
-    tgfx_fill_circle(s_sm_star[0], s_sm_star[1], 20 + pulse, 250, 204, 21, 60);
-    tgfx_fill_star(s_sm_star[0], s_sm_star[1], 17 + pulse / 2, 253, 224, 71);
-    int bx = (int)s_sm_x, by = (int)s_sm_y;
-    bool blink = t < s_sm_safe_ms && (t / 120) % 2;
-    tgfx_fill_circle(bx + 3, by + 5, 14, 0, 0, 0, 90);
-    if (!blink) {
-        tgfx_fill_circle(bx, by, 14, 14, 165, 233, 255);
-        tgfx_fill_circle(bx - 2, by - 2, 10, 56, 189, 248, 255);
-        tgfx_fill_circle(bx - 5, by - 5, 4, 240, 249, 255, 255);
-    }
-    tgfx_draw_arc_rim(-1.5708f, 4.7124f, s_mg_time / 45.0f, s_mg_time < 10 ? tgfx_rgb565(239, 68, 68) : tgfx_rgb565(74, 222, 128));
-    lv_obj_invalidate(s_canvas);
-}
-
 static void start_game(int id) {
     if (g.status == 2 || g.energy < 10) {
         close_overlay();
@@ -958,9 +769,7 @@ static void start_game(int id) {
     }
     if (id == 0) start_berry_game();
     else if (id == 1) start_guess_game();
-    else if (id == 2) start_bubble_game();
-    else if (id == 3) start_echo_game();
-    else start_marble_game();
+    else start_bubble_game();
 }
 
 /* ================= MENU CALLBACKS ================= */
@@ -1289,12 +1098,11 @@ static void open_play_menu(void) {
 
 static void open_games_menu(void) {
     lv_obj_t *ov = make_overlay_shell("小遊戲");
-    static const struct { const char *name; uint32_t col; const char *unit; } G[5] = {
+    static const struct { const char *name; uint32_t col; const char *unit; } G[3] = {
         { "接樹果", 0x15803D, "分" }, { "左右猜", 0xB45309, "勝" }, { "泡泡派對", 0x0369A1, "分" },
-        { "燈光記憶", 0x7E22CE, "關" }, { "星星彈珠", 0x1D4ED8, "分" },
     };
-    for (int i = 0; i < 5; i++) {
-        lv_obj_t *b = add_btn(ov, G[i].name, i == 0 || i == 4 ? 88 : 68, 80 + i * 59, i == 0 || i == 4 ? 290 : 330, 53, G[i].col, cb_game, (void *)(intptr_t)i);
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *b = add_btn(ov, G[i].name, 68, 116 + i * 80, 330, 66, G[i].col, cb_game, (void *)(intptr_t)i);
         lv_obj_align(lv_obj_get_child(b, 0), LV_ALIGN_LEFT_MID, 22, 0);
         lv_obj_t *r = lv_label_create(b);
         if (g.best[i]) lv_label_set_text_fmt(r, "最佳 %u %s", g.best[i], G[i].unit);
@@ -1671,7 +1479,7 @@ static void voice_cmd_scene(const voice_cmd_t *c) {
     else if (strcmp(n, "visit") == 0)
         do_visit(strcmp(a, "pikachu") == 0 ? LOC_HOME_PIKACHU : strcmp(a, "gym") == 0 ? LOC_HOME_CERULEAN :
                  strcmp(a, "eevee") == 0 ? LOC_HOME_EEVEE : LOC_HOME_MARILL);
-    else if (strcmp(n, "game") == 0) start_game(strcmp(a, "guess") == 0 ? 1 : strcmp(a, "bubble") == 0 ? 2 : strcmp(a, "memory") == 0 ? 3 : strcmp(a, "marble") == 0 ? 4 : 0);
+    else if (strcmp(n, "game") == 0) start_game(strcmp(a, "guess") == 0 ? 1 : strcmp(a, "bubble") == 0 ? 2 : 0);
     else if (strcmp(n, "flashlight") == 0) s_mode = MODE_FLASHLIGHT;
     else if (strcmp(n, "clock") == 0) s_mode = MODE_WATCH;
     else if (strcmp(n, "agenda") == 0) open_agenda();
@@ -1927,16 +1735,6 @@ static void on_canvas_touch(lv_event_t *e) {
         return;
     }
 
-    if (s_mode == MODE_MINI_ECHO) {
-        if (code == LV_EVENT_PRESSED) echo_tap(pt.x, pt.y);
-        return;
-    }
-    if (s_mode == MODE_MINI_MARBLE) {
-        s_sm_touch = (code != LV_EVENT_RELEASED);
-        s_mg_tx = (float)pt.x;
-        s_mg_ty = (float)pt.y;
-        return;
-    }
     if (code == LV_EVENT_PRESSED) {
         s_press_pt = pt;
         s_press_valid = true;
@@ -2296,8 +2094,7 @@ static void background_events(int64_t t) {
         return;
     }
     if (s_alarm_until_ms) return;
-    bool playing = s_mode == MODE_MINI_BERRY || s_mode == MODE_MINI_GUESS || s_mode == MODE_MINI_BUBBLE ||
-                   s_mode == MODE_MINI_ECHO || s_mode == MODE_MINI_MARBLE;
+    bool playing = s_mode == MODE_MINI_BERRY || s_mode == MODE_MINI_GUESS || s_mode == MODE_MINI_BUBBLE;
 
     ancs_note_t n;
     if (togepi_ancs_take(&n)) {
@@ -2752,9 +2549,6 @@ static void frame_tick_cb(lv_timer_t *timer) {
         lv_obj_invalidate(s_canvas);
         return;
     }
-
-    if (s_mode == MODE_MINI_ECHO) { echo_frame(t); return; }
-    if (s_mode == MODE_MINI_MARBLE) { marble_frame(t, dt); return; }
 
     /* ===== 24-HOUR DAILY LIFE ROUTINE (ACTIVE AFTER NTP TIME SYNC) ===== */
     if (s_loc == LOC_ROOM && s_mode == MODE_PET && !s_bath && s_food_item < 0 && t >= s_routine_pause_until_ms) {

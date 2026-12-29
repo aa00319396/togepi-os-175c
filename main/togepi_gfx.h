@@ -19,7 +19,6 @@ bool tgfx_blit_bg(const char *key);   /* add "#n" to the key for the night versi
 const lv_image_dsc_t *tgfx_icon(const char *key, int cell, int px);
 void tgfx_draw_icon(const lv_image_dsc_t *icon, int cx, int cy);
 void tgfx_fill_circle(int cx, int cy, int radius, uint8_t r, uint8_t g, uint8_t b, uint8_t alpha);
-void tgfx_fill_star(int cx, int cy, int radius, uint8_t r, uint8_t g, uint8_t b);
 
 void tgfx_blit_grounded(
     const char *key,
