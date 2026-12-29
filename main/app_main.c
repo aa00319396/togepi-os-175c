@@ -31,7 +31,7 @@
 #include "togepi_cloud.h"
 #include "togepi_ancs.h"
 
-#define APP_VERSION "2.0.1"
+#define APP_VERSION "2.1"
 
 LV_FONT_DECLARE(togepi_font_tc_16);
 LV_FONT_DECLARE(togepi_font_tc_20);
@@ -348,19 +348,112 @@ static bool boost_buddy_bond(int fid, int delta) {
     return unlocked;
 }
 
+/* ================= TEXT WRAPPING ================= */
+static uint32_t utf8_at(const char *s, int *len) {
+    const uint8_t *u = (const uint8_t *)s;
+    if (u[0] < 0x80) { *len = 1; return u[0]; }
+    int n = u[0] >= 0xF0 ? 4 : u[0] >= 0xE0 ? 3 : 2;
+    uint32_t c = u[0] & (0x7F >> n);
+    for (int i = 1; i < n; i++) {
+        if ((u[i] & 0xC0) != 0x80) { *len = i; return ' '; }     /* damaged text: skip safely */
+        c = (c << 6) | (u[i] & 0x3F);
+    }
+    *len = n;
+    return c;
+}
+static bool char_in(const char *c, int len, const char *set) {
+    char b[5] = {0};
+    memcpy(b, c, (size_t)len);
+    return strstr(set, b) != NULL;
+}
+
+/* Large type only when it has every character; otherwise sizes would mix within one sentence */
+static const lv_font_t *pick_font(const char *txt) {
+    while (*txt) {
+        int len;
+        uint32_t c = utf8_at(txt, &len);
+        lv_font_glyph_dsc_t d;
+        if (c > 127 && (!lv_font_get_glyph_dsc(&togepi_font_tc_20, &d, c, 0) || d.resolved_font != &togepi_font_tc_20)) return &togepi_font_tc_16;
+        txt += len;
+    }
+    return &togepi_font_tc_20;
+}
+
+/* Breaks lines the way Chinese is set: no punctuation at the start of a line, no opening bracket at
+ * the end, words and numbers stay whole. balance = lines of similar length, so no stray last character. */
+static void wrap_text(char *dst, size_t cap, const char *src, const lv_font_t *font, int width, bool balance) {
+    if (balance) {
+        lv_point_t sz;
+        lv_text_get_size(&sz, src, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x > width && !strchr(src, '\n')) {
+            int lines = (sz.x + width - 1) / width;
+            int even = sz.x / lines + 34;
+            if (even < width) width = even;
+        }
+    }
+    size_t o = 0;
+    int x = 0;
+    const char *p = src;
+    while (*p && o + 1 < cap) {
+        /* One unit that must not be split */
+        const char *q = p;
+        int w = 0, len;
+        bool open = true, first = true;
+        while (*q) {
+            uint32_t c = utf8_at(q, &len);
+            if (c == '\n') break;
+            bool closing = c > 127 && char_in(q, len, "，。！？、；：」』）》】…～％");
+            bool opening = c > 127 && char_in(q, len, "「『（《【");
+            bool word = c > 32 && c < 127;
+            bool prev_word = q > p && (uint8_t)q[-1] > 32 && (uint8_t)q[-1] < 127;
+            if (!first && !closing && !open && !(word && prev_word)) break;
+            w += lv_font_get_glyph_width(font, c, 0);
+            open = opening;
+            first = false;
+            q += len;
+        }
+        if (*p == '\n') { dst[o++] = '\n'; p++; x = 0; continue; }
+        if (x > 0 && x + w > width) {
+            dst[o++] = '\n';
+            x = 0;
+            if (*p == ' ') { p++; continue; }
+        }
+        size_t n = (size_t)(q - p);
+        if (o + n + 1 >= cap) break;
+        memcpy(dst + o, p, n);
+        o += n;
+        x += w;
+        p = q;
+    }
+    dst[o] = '\0';
+}
+
 /* ================= UI HELPERS ================= */
 static void show_toast(const char *txt, int ms) {
     if (!s_toast_lbl) return;
-    lv_label_set_text(s_toast_lbl, txt);
+    char wrapped[256];
+    wrap_text(wrapped, sizeof(wrapped), txt, &togepi_font_tc_16, 238, true);
+    lv_label_set_text(s_toast_lbl, wrapped);
     lv_obj_clear_flag(s_toast_lbl, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_toast_lbl);       /* menus are created later and would cover it */
+    /* Default spot is y = -46. Step aside only for whatever is drawn there right now. */
+    lv_obj_set_style_bg_opa(s_toast_lbl, s_overlay ? LV_OPA_COVER : LV_OPA_80, 0);
+    bool dlg = s_dlg_box && !lv_obj_has_flag(s_dlg_box, LV_OBJ_FLAG_HIDDEN);
+    if (s_mode == MODE_MINI_GUESS) lv_obj_align(s_toast_lbl, LV_ALIGN_TOP_MID, 0, 92);
+    else if (s_overlay) lv_obj_align(s_toast_lbl, LV_ALIGN_TOP_MID, 0, 32);   /* over the menu title, never over a button */
+    else if (dlg) lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -174);
+    else if (s_loc != LOC_ROOM || s_bath) lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -64);
+    else lv_obj_align(s_toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -46);
     s_toast_until_ms = now_ms() + ms;
 }
 
 static void show_dialog(const char *speaker, const char *body, int ms, bool persist) {
     if (!s_dlg_box) return;
+    if (s_toast_lbl) { lv_obj_add_flag(s_toast_lbl, LV_OBJ_FLAG_HIDDEN); s_toast_until_ms = 0; }
+    char wrapped[256];
+    wrap_text(wrapped, sizeof(wrapped), body, &togepi_font_tc_16, 304, true);
     lv_label_set_text(s_dlg_title, speaker);
-    lv_label_set_text(s_dlg_body, body);
+    lv_label_set_text(s_dlg_body, wrapped);
     s_dlg_persist = persist;
     s_dlg_until_ms = persist ? INT64_MAX : (now_ms() + ms);
     if (!s_overlay) lv_obj_clear_flag(s_dlg_box, LV_OBJ_FLAG_HIDDEN);
@@ -434,6 +527,7 @@ static lv_obj_t *add_btn(lv_obj_t *parent, const char *txt, int x, int y, int w,
     lv_point_t sz;
     lv_text_get_size(&sz, txt, &togepi_font_tc_20, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     lv_obj_set_style_text_font(l, sz.x + 16 <= w ? &togepi_font_tc_20 : &togepi_font_tc_16, 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(l);
     return b;
 }
@@ -462,15 +556,19 @@ static lv_obj_t *add_live_label(lv_obj_t *ov, const lv_font_t *font, uint32_t co
 
 /* Menu button with a picture on the left */
 static void add_icon_btn(lv_obj_t *ov, const char *sheet, int cell, const char *txt, int x, int y, uint32_t bg, lv_event_cb_t cb, int id) {
-    lv_obj_t *b = add_btn(ov, txt, x < 233 ? 69 : 237, y, 160, 62, bg, cb, (void *)(intptr_t)id);
+    bool two = strchr(txt, '\n') != NULL;
+    lv_obj_t *b = add_btn(ov, txt, x < 233 ? 69 : 237, y, 160, two ? 76 : 62, bg, cb, (void *)(intptr_t)id);
     const lv_image_dsc_t *ic = tgfx_icon(sheet, cell, 40);
+    lv_obj_t *l = lv_obj_get_child(b, 0);
+    lv_point_t sz;
+    lv_text_get_size(&sz, txt, &togepi_font_tc_20, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_obj_set_style_text_font(l, sz.x <= 98 ? &togepi_font_tc_20 : &togepi_font_tc_16, 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_CENTER, ic ? 23 : 0, 0);
     if (!ic) return;
     lv_obj_t *im = lv_image_create(b);
     lv_image_set_src(im, ic);
     lv_obj_align(im, LV_ALIGN_LEFT_MID, 8, 0);
-    lv_obj_t *l = lv_obj_get_child(b, 0);
-    lv_obj_set_style_text_font(l, &togepi_font_tc_20, 0);
-    lv_obj_align(l, LV_ALIGN_CENTER, 23, 0);
 }
 
 static void on_close_btn(lv_event_t *e) {
@@ -495,6 +593,7 @@ static void open_play_menu(void);
 static void open_games_menu(void);
 static void open_visit_menu(void);
 static void open_buddy_menu(void);
+static void open_buddy_bond_menu(void);
 static void open_status_menu(void);
 static void open_shop_menu(void);
 static void open_launcher(void);
@@ -714,16 +813,16 @@ static void finish_game(int id, int score, int coins, const char *name) {
 /* ================= MISTY <-> TOGEPI 2-TURN CONVERSATION ================= */
 static void talk_to_misty(void) {
     static const char *M_LINES[4] = {
-        "小霞：波克比在道館玩得開心嗎？",
-        "小霞：小心可達鴨又頭痛發作喔！",
-        "小霞：你看海星星游得有多快！",
-        "小霞：你是最可愛的蛋寶可夢了！"
+        "波克比在道館玩得開心嗎？",
+        "小心可達鴨又頭痛發作喔！",
+        "你看海星星游得有多快！",
+        "你是最可愛的蛋寶可夢了！"
     };
     static const char *T_LINES[4] = {
-        "波克比：恰嘰ぷり！(開心地跳向小霞！)",
-        "波克比：ぷり！(拉住小霞的手！)",
-        "波克比：恰嘰恰嘰！(眼睛閃閃發亮！)",
-        "波克比：恰嘰ぷり！(親密度 +12！)"
+        "恰嘰ぷり！(開心地跳向小霞！)",
+        "ぷり！(拉住小霞的手！)",
+        "恰嘰恰嘰！(眼睛閃閃發亮！)",
+        "恰嘰ぷり！(親密度 +12！)"
     };
     int idx = s_misty_step++ % 4;
     s_ptx = 166; s_pty = 336;
@@ -873,6 +972,8 @@ static void cb_play(lv_event_t *e) {
     else if (id == 1) open_games_menu();
     else if (id == 2) open_visit_menu();
     else if (id == 3) open_buddy_menu();
+    else if (id == 4) open_buddy_bond_menu();
+    else if (id == 5) open_missions();
 }
 
 static void cb_game(lv_event_t *e) {
@@ -895,17 +996,17 @@ static void do_visit(int loc) {
     if (s_loc == LOC_HOME_MARILL) {
         togepi_hw_play_cry("marill");
         if (gift) { g.energy = (g.energy + 30 > 100) ? 100 : g.energy + 30; add_item(0, 1); }
-        show_toast(gift ? "來到瑪力露小屋！橙橙果 x1、體力 +30！" : "來到瑪力露小屋！", 2800);
+        show_toast(gift ? "瑪力露小屋！橙橙果和體力 +30" : "來到瑪力露小屋！", 2800);
     } else if (s_loc == LOC_HOME_PIKACHU) {
         togepi_hw_play_cry("pikachu");
         if (gift) add_item(1, 1);
-        show_toast(gift ? "來到皮卡丘家！獲得文柚果 x1！" : "來到皮卡丘家！", 2800);
+        show_toast(gift ? "皮卡丘家！獲得文柚果" : "來到皮卡丘家！", 2800);
     } else if (s_loc == LOC_HOME_CERULEAN) {
         talk_to_misty();
     } else if (s_loc == LOC_HOME_EEVEE) {
         togepi_hw_play_cry("eevee");
         if (gift) { add_item(2, 1); g.friendship = (g.friendship + 15 > 255) ? 255 : g.friendship + 15; }
-        show_toast(gift ? "來到伊布花房！獲得泡芙 x1！" : "來到伊布花房！", 2800);
+        show_toast(gift ? "伊布花房！獲得泡芙" : "來到伊布花房！", 2800);
     }
     state_save();
 }
@@ -956,7 +1057,7 @@ static void cb_status(lv_event_t *e) {
     else if (id == 1) { /* Evolve, or start over after the final stage */
         if (g.stage == 3) {
             lv_obj_t *ov = make_overlay_shell("領養新的波克比");
-            lv_obj_t *l = add_live_label(ov, &togepi_font_tc_16, 0xE2E8F0, 150);
+                    lv_obj_t *l = add_live_label(ov, &togepi_font_tc_20, 0xE2E8F0, 130);
             lv_label_set_text(l, "現在的波克基斯會離開，\n等級與好感重新開始。\n金幣和道具會保留。");
             add_btn(ov, "確定領養", 103, 270, 124, 52, 0xDC2626, cb_adopt, NULL);
             add_btn(ov, "先不要", 239, 270, 124, 52, 0x334155, on_close_btn, NULL);
@@ -964,11 +1065,11 @@ static void cb_status(lv_event_t *e) {
         }
         if (g.stage == 1 && g.friendship < 200) {
             char m[80];
-            snprintf(m, sizeof(m), "再親密一點才會進化！好感 %u/200", g.friendship);
+            snprintf(m, sizeof(m), "好感 200 才能進化（%u）", g.friendship);
             show_toast(m, 2800);
             return;
         }
-        if (g.stage == 2 && g.items[4] == 0) { show_toast("需要從商店購買「光之石」才能進化！", 2400); return; }
+        if (g.stage == 2 && g.items[4] == 0) { show_toast("需要光之石，商店有賣", 2400); return; }
         if (g.status == 2) { show_toast("生病了，先治好再進化吧！", 2400); return; }
         if (g.stage == 2) g.items[4]--;
         g.stage++;
@@ -985,7 +1086,7 @@ static void cb_status(lv_event_t *e) {
 static void cb_shop(lv_event_t *e) {
     int k = (int)(intptr_t)lv_event_get_user_data(e);
     static const uint32_t PRICE[6] = { 20, 45, 60, 35, 100, 150 };
-    if (g.coins < PRICE[k]) { show_toast("金幣不夠喔！去玩小遊戲賺錢吧！", 2000); return; }
+    if (g.coins < PRICE[k]) { show_toast("金幣不夠，去玩小遊戲吧", 2000); return; }
     if (g.items[k] >= 99) { show_toast("背包裝不下囉！", 2000); return; }
     g.coins -= PRICE[k]; add_item(k, 1);
     togepi_hw_play_tone(1318, 60); state_save();
@@ -1019,20 +1120,22 @@ static void show_alert(const char *title, const char *sender, const char *body, 
     lv_obj_t *s_lbl = lv_label_create(ov);
     lv_label_set_text(s_lbl, sender);
     lv_obj_set_style_text_color(s_lbl, lv_color_hex(0x4ADE80), 0);
-    lv_obj_set_style_text_font(s_lbl, &togepi_font_tc_16, 0);
+    lv_obj_set_style_text_font(s_lbl, pick_font(sender), 0);
     lv_label_set_long_mode(s_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(s_lbl, 320, 23);
+    lv_obj_set_size(s_lbl, 340, 29);
     lv_obj_set_style_text_align(s_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_lbl, LV_ALIGN_TOP_MID, 0, 104);
+    lv_obj_align(s_lbl, LV_ALIGN_TOP_MID, 0, 112);
 
     lv_obj_t *b_lbl = lv_label_create(ov);
     lv_label_set_long_mode(b_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(b_lbl, 340, 162);
-    lv_label_set_text(b_lbl, body);
+    lv_obj_set_size(b_lbl, 372, 150);
+    char wrapped[320];
+    wrap_text(wrapped, sizeof(wrapped), body, pick_font(body), 360, true);
+    lv_label_set_text(b_lbl, wrapped);
     lv_obj_set_style_text_color(b_lbl, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(b_lbl, &togepi_font_tc_16, 0);
+    lv_obj_set_style_text_font(b_lbl, pick_font(body), 0);
     lv_obj_set_style_text_align(b_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(b_lbl, LV_ALIGN_TOP_MID, 0, 142);
+    lv_obj_align(b_lbl, LV_ALIGN_TOP_MID, 0, 162);
 
     add_btn(ov, "我知道了", 153, 356, 160, 48, 0xDC2626, on_close_btn, NULL);
 }
@@ -1065,7 +1168,7 @@ static void open_pet_dock(void) {
     add_icon_btn(ov, "ui_icons", 6, "商店",    78, 294, 0x1D4ED8, cb_dock, 6);
     add_icon_btn(ov, "ui_icons", 7, "睡覺",   238, 294, 0x3730A3, cb_dock, 7);
     if (s_loc != LOC_ROOM || s_bath) {
-        add_btn(ov, "回房間", 153, 376, 160, 44, 0xDC2626, on_go_home_btn, NULL);
+        add_btn(ov, "回房間", 163, 382, 140, 46, 0xDC2626, on_go_home_btn, NULL);
     } else {
         add_btn(ov, LV_SYMBOL_CLOSE " 關閉", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
     }
@@ -1073,26 +1176,27 @@ static void open_pet_dock(void) {
 
 static void open_feed_menu(void) {
     lv_obj_t *ov = make_overlay_shell("樹果與道具");
-    char b0[28], b1[28], b2[28], b3[28], b4[28];
-    snprintf(b0, sizeof(b0), "橙橙果 x%u", g.items[0]);
-    snprintf(b1, sizeof(b1), "文柚果 x%u", g.items[1]);
-    snprintf(b2, sizeof(b2), "泡芙 x%u", g.items[2]);
-    snprintf(b3, sizeof(b3), "糖果 x%u", g.items[5]);
-    snprintf(b4, sizeof(b4), "傷藥治療 x%u", g.items[3]);
-    add_btn(ov, b0, 78, 126, 145, 58, 0x0284C7, cb_feed, (void *)0);
-    add_btn(ov, b1,243, 126, 145, 58, 0xCA8A04, cb_feed, (void *)1);
-    add_btn(ov, b2, 78, 198, 145, 58, 0xDB2777, cb_feed, (void *)2);
-    add_btn(ov, b3,243, 198, 145, 58, 0x7C3AED, cb_feed, (void *)5);
-    add_btn(ov, b4,113, 272, 240, 52, 0x059669, cb_feed, (void *)3);
+    static const struct { const char *name, *sheet; uint8_t cell, item; uint32_t col; } F[5] = {
+        { "橙橙果", "items", 0, 0, 0x0369A1 }, { "文柚果", "items", 1, 1, 0xA16207 }, { "泡芙", "items", 2, 2, 0xBE185D },
+        { "糖果", "events", 2, 5, 0x6D28D9 },  { "傷藥", "items", 3, 3, 0x047857 },
+    };
+    char b[40];
+    for (int i = 0; i < 5; i++) {
+        snprintf(b, sizeof(b), "%s\nx%u", F[i].name, g.items[F[i].item]);
+        add_icon_btn(ov, F[i].sheet, F[i].cell, b, i % 2 ? 237 : 69, 92 + (i / 2) * 86, F[i].col, cb_feed, F[i].item);
+    }
+    add_icon_btn(ov, "ui_icons", 6, "去商店\n補貨", 237, 264, 0x334155, cb_dock, 6);
     add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
 static void open_play_menu(void) {
     lv_obj_t *ov = make_overlay_shell("玩耍與夥伴");
-    add_btn(ov, "丟精靈球",  78, 140, 145, 66, 0xD97706, cb_play, (void *)0);
-    add_btn(ov, "小遊戲",    243, 140, 145, 66, 0x16A34A, cb_play, (void *)1);
-    add_btn(ov, "拜訪好友",     78, 224, 145, 66, 0x0284C7, cb_play, (void *)2);
-    add_btn(ov, "邀請夥伴",  243, 224, 145, 66, 0xDB2777, cb_play, (void *)3);
+    add_icon_btn(ov, "fx_toys", 0, "丟球",       69, 106, 0xB45309, cb_play, 0);
+    add_icon_btn(ov, "ui_icons", 3, "小遊戲",   237, 106, 0x15803D, cb_play, 1);
+    add_icon_btn(ov, "app_icons", 6, "拜訪",     69, 186, 0x0369A1, cb_play, 2);
+    add_icon_btn(ov, "fx_toys", 1, "邀請",      237, 186, 0xBE185D, cb_play, 3);
+    add_icon_btn(ov, "tama_care", 3, "送禮",     69, 266, 0x6D28D9, cb_play, 4);
+    add_icon_btn(ov, "tama_care", 2, "任務",    237, 266, 0x1D4ED8, cb_play, 5);
     add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
@@ -1116,19 +1220,18 @@ static void open_games_menu(void) {
 
 static void open_visit_menu(void) {
     lv_obj_t *ov = make_overlay_shell("拜訪好友的家");
-    add_btn(ov, "瑪力露小屋",  78, 138, 145, 64, 0x0891B2, cb_visit, (void *)LOC_HOME_MARILL);
-    add_btn(ov, "皮卡丘的家",   243, 138, 145, 64, 0xCA8A04, cb_visit, (void *)LOC_HOME_PIKACHU);
-    add_btn(ov, "華藍道館",    78, 218, 145, 64, 0x0284C7, cb_visit, (void *)LOC_HOME_CERULEAN);
-    add_btn(ov, "伊布花房",   243, 218, 145, 64, 0xDB2777, cb_visit, (void *)LOC_HOME_EEVEE);
-    add_btn(ov, "回房間",        153, 376, 160, 44, 0xDC2626, on_go_home_btn, NULL);
+    add_btn(ov, "瑪力露小屋",  69, 124, 160, 92, 0x0E7490, cb_visit, (void *)LOC_HOME_MARILL);
+    add_btn(ov, "皮卡丘的家", 237, 124, 160, 92, 0xA16207, cb_visit, (void *)LOC_HOME_PIKACHU);
+    add_btn(ov, "華藍道館",    69, 230, 160, 92, 0x0369A1, cb_visit, (void *)LOC_HOME_CERULEAN);
+    add_btn(ov, "伊布花房",   237, 230, 160, 92, 0xBE185D, cb_visit, (void *)LOC_HOME_EEVEE);
+    add_btn(ov, "回房間", 163, 382, 140, 46, 0xDC2626, on_go_home_btn, NULL);
 }
 
-static void open_buddy_bond_menu(void);
 
 static void cb_bond_act(lv_event_t *e) {
     int code = (int)(intptr_t)lv_event_get_user_data(e);
     bool gift = (code == 10 || code == 12 || code == 13 || code == 15);
-    if (gift && g.items[2] == 0) { show_toast("送禮需要泡芙，去商店買一個吧！", 2600); return; }
+    if (gift && g.items[2] == 0) { show_toast("送禮需要泡芙，商店有賣", 2600); return; }
     if (code == 10) { /* Eevee: a gift raises the bond; it evolves at 80% unless it holds an Everstone */
         g.items[2]--;
         mission_event(MI_GIFT);
@@ -1207,12 +1310,12 @@ static void open_buddy_bond_menu(void) {
 
 static void open_buddy_menu(void) {
     lv_obj_t *ov = make_overlay_shell("邀請夥伴來玩");
-    add_btn(ov, g.buddy_bond[0] >= 80 ? "瑪力露+露力麗" : "瑪力露",    74, 108, 152, 52, 0x0284C7, cb_buddy, (void *)0);
-    add_btn(ov, g.buddy_bond[1] >= 80 ? "皮卡丘+皮丘" : "皮卡丘",  240, 108, 152, 52, 0xCA8A04, cb_buddy, (void *)1);
-    add_btn(ov, g.eevee_sylveon ? "仙子伊布+伊布" : "伊布",           74, 172, 152, 52, 0xDB2777, cb_buddy, (void *)2);
-    add_btn(ov, "可達鴨",                                         240, 172, 152, 52, 0xEAB308, cb_buddy, (void *)3);
-    add_btn(ov, g.staryu_starmie ? "寶石海星" : "海星星",            74, 236, 152, 52, 0x7C3AED, cb_buddy, (void *)4);
-    add_btn(ov, "送禮與進化",                                      240, 236, 152, 52, 0xEC4899, cb_bond_act, (void *)99);
+    add_btn(ov, g.buddy_bond[0] >= 80 ? "瑪力露\n＋露力麗" : "瑪力露",    69, 104, 160, 72, 0x0284C7, cb_buddy, (void *)0);
+    add_btn(ov, g.buddy_bond[1] >= 80 ? "皮卡丘\n＋皮丘" : "皮卡丘",  237, 104, 160, 72, 0xCA8A04, cb_buddy, (void *)1);
+    add_btn(ov, g.eevee_sylveon ? "仙子伊布\n＋伊布" : "伊布",           69, 190, 160, 72, 0xDB2777, cb_buddy, (void *)2);
+    add_btn(ov, "可達鴨",                                         237, 190, 160, 72, 0xA16207, cb_buddy, (void *)3);
+    add_btn(ov, g.staryu_starmie ? "寶石海星" : "海星星",            69, 276, 160, 72, 0x7C3AED, cb_buddy, (void *)4);
+    add_btn(ov, "送禮",                                      237, 276, 160, 72, 0xEC4899, cb_bond_act, (void *)99);
     add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
@@ -1290,14 +1393,13 @@ static void open_status_menu(void) {
 
 static void open_shop_menu(void) {
     char ttl[64];
-    snprintf(ttl, sizeof(ttl), "商店 (%luG)", (unsigned long)g.coins);
+    snprintf(ttl, sizeof(ttl), "商店  %luG", (unsigned long)g.coins);
     lv_obj_t *ov = make_overlay_shell(ttl);
-    add_btn(ov, "橙橙果 20G",    78, 126, 145, 54, 0x0284C7, cb_shop, (void *)0);
-    add_btn(ov, "文柚果 45G", 243, 126, 145, 54, 0xCA8A04, cb_shop, (void *)1);
-    add_btn(ov, "泡芙 60G",    78, 194, 145, 54, 0xDB2777, cb_shop, (void *)2);
-    add_btn(ov, "傷藥 35G", 243, 194, 145, 54, 0x059669, cb_shop, (void *)3);
-    add_btn(ov, "光之石 100G", 78, 262, 145, 54, 0x7C3AED, cb_shop, (void *)4);
-    add_btn(ov, "神奇糖果 150G", 243, 262, 145, 54, 0xBE185D, cb_shop, (void *)5);
+    static const struct { const char *name, *sheet; uint8_t cell; uint32_t col; } S[6] = {
+        { "橙橙果\n20G", "items", 0, 0x0369A1 }, { "文柚果\n45G", "items", 1, 0xA16207 }, { "泡芙\n60G", "items", 2, 0xBE185D },
+        { "傷藥\n35G", "items", 3, 0x047857 },   { "光之石\n100G", "items", 4, 0x6D28D9 }, { "糖果\n150G", "events", 2, 0x9D174D },
+    };
+    for (int i = 0; i < 6; i++) add_icon_btn(ov, S[i].sheet, S[i].cell, S[i].name, i % 2 ? 237 : 69, 92 + (i / 2) * 86, S[i].col, cb_shop, i);
     add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
@@ -1418,15 +1520,15 @@ static void open_voice(void) {
 
     s_v_reply = lv_label_create(ov);
     lv_label_set_long_mode(s_v_reply, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(s_v_reply, 376, 116);
+    lv_obj_set_size(s_v_reply, 380, 106);
     lv_obj_set_style_text_align(s_v_reply, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(s_v_reply, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(s_v_reply, &togepi_font_tc_16, 0);
     lv_obj_align(s_v_reply, LV_ALIGN_TOP_MID, 0, 260);
 
-    s_v_btn = add_btn(ov, "說完了", 110, 384, 120, 44, 0x0284C7, on_voice_main, NULL);
+    s_v_btn = add_btn(ov, "說完了", 112, 370, 118, 46, 0x0284C7, on_voice_main, NULL);
     s_v_btn_lbl = lv_obj_get_child(s_v_btn, 0);
-    add_btn(ov, "關閉", 238, 384, 118, 44, 0x334155, on_close_btn, NULL);
+    add_btn(ov, "關閉", 236, 370, 118, 46, 0x334155, on_close_btn, NULL);
     voice_listen();
 }
 
@@ -1505,7 +1607,13 @@ static void voice_tick(int64_t t) {
         char h[180];
         snprintf(h, sizeof(h), v.heard[0] ? "「%s」" : "%s", v.heard);
         lv_label_set_text(s_v_heard, h);
-        lv_label_set_text(s_v_reply, v.reply[0] ? v.reply : v.state == VOICE_LISTENING ? "可以問天氣、行程，\n或說「五分鐘後提醒我」" : "");
+        static char wrapped[480];
+        lv_point_t sz;
+        lv_text_get_size(&sz, v.reply, &togepi_font_tc_20, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        const lv_font_t *f = sz.x < 980 ? pick_font(v.reply) : &togepi_font_tc_16;      /* short answers in large type */
+        wrap_text(wrapped, sizeof(wrapped), v.reply, f, 366, true);
+        lv_obj_set_style_text_font(s_v_reply, f, 0);
+        lv_label_set_text(s_v_reply, v.reply[0] ? wrapped : v.state == VOICE_LISTENING ? "可以問天氣、行程，\n或說「五分鐘後提醒我」" : "");
         lv_obj_set_style_text_color(s_v_reply, lv_color_hex(v.reply[0] ? 0xFFFFFF : 0x64748B), 0);
         lv_label_set_text(s_v_btn_lbl, v.state == VOICE_LISTENING ? "說完了" : v.state == VOICE_SPEAKING ? "插話" : "再說一次");
         if (v.state == VOICE_THINKING) lv_obj_add_state(s_v_btn, LV_STATE_DISABLED);
@@ -1607,6 +1715,7 @@ static void timer_refresh(void) {
     } else {
         snprintf(b, sizeof(b), "選一個時間開始\n也可以直接用說的");
     }
+    lv_obj_set_style_text_font(s_live_lbl, pick_font(b), 0);
     lv_label_set_text(s_live_lbl, b);
 }
 

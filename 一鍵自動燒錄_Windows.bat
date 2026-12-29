@@ -3,7 +3,7 @@ chcp 65001 >nul
 title TogepiOS 一鍵燒錄
 cd /d "%~dp0"
 echo ==============================================
-echo   TogepiOS v2.0.1 一鍵燒錄（Windows）
+echo   TogepiOS v2.1 一鍵燒錄（Windows）
 echo ==============================================
 echo.
 if not exist "firmware\togepi_os.bin" goto nofile

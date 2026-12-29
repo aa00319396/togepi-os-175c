@@ -966,8 +966,8 @@ bool togepi_hw_init(void) {
     s_has_sta_ssid = load_wifi_creds(NULL, NULL);
     togepi_cloud_post(CLOUD_JOB_BOOT);   /* Wi-Fi + Bluetooth come up in the background */
 
-    xTaskCreate(hw_poll_task, "hw_poll", 3072, NULL, 4, NULL);
+    xTaskCreate(hw_poll_task, "hw_poll", 4096, NULL, 4, NULL);
     xTaskCreate(audio_task, "audio_wav", 4096, NULL, 5, NULL);
-    xTaskCreate(imu_init_and_poll_task, "imu_qmi", 3072, NULL, 3, NULL);
+    xTaskCreate(imu_init_and_poll_task, "imu_qmi", 3584, NULL, 3, NULL);
     return true;
 }

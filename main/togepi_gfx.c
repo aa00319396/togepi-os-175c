@@ -346,14 +346,14 @@ void tgfx_fill_rect_alpha(int x, int y, int w, int h, uint8_t r, uint8_t g, uint
 
 /* Menu icon: one cell of a sheet scaled to px * px, kept for the lifetime of the app */
 const lv_image_dsc_t *tgfx_icon(const char *key, int cell, int px) {
-    static struct { char id[28]; lv_image_dsc_t dsc; } icons[32];
+    static struct { char id[28]; lv_image_dsc_t dsc; } icons[40];
     static int count = 0;
     char id[28];
     snprintf(id, sizeof(id), "%s/%d/%d", key, cell, px);
     for (int i = 0; i < count; i++) if (strcmp(icons[i].id, id) == 0) return &icons[i].dsc;
     const sprite_sheet_meta_t *m = find_meta(key);
     cached_sheet_t *sh = load_sheet(key);
-    if (count >= 32 || !m || !sh || !sh->alpha || cell < 0 || cell >= m->cell_count) return NULL;
+    if (count >= 40 || !m || !sh || !sh->alpha || cell < 0 || cell >= m->cell_count) return NULL;
     uint8_t *buf = heap_caps_malloc(px * px * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) return NULL;
     uint16_t *rgb = (uint16_t *)buf;

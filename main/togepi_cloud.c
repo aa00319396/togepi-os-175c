@@ -144,7 +144,7 @@ static int bridge_post(const char *head, const uint8_t *audio, size_t audio_len,
         }
         if (post) {
             ok = http_write_all(c, head, strlen(head));
-            unsigned char b64[2052];
+            static unsigned char b64[2052];      /* not on the stack: the TLS handshake needs that room */
             for (size_t i = 0; ok && i < audio_len; i += 1536) {
                 size_t n = audio_len - i > 1536 ? 1536 : audio_len - i, olen = 0;
                 mbedtls_base64_encode(b64, sizeof(b64), &olen, audio + i, n);
@@ -566,5 +566,5 @@ void togepi_cloud_init(void) {
     copy_text(s_agenda.status, sizeof(s_agenda.status), "尚未同步");
     if (!s_mx || !s_jobs || !s_audio || !s_text) { ESP_LOGE(TAG, "cloud worker: out of memory"); return; }
     /* Internal RAM stack: this task reads and writes NVS */
-    xTaskCreate(worker, "cloud", 10240, NULL, 3, NULL);
+    xTaskCreate(worker, "cloud", 11264, NULL, 3, NULL);
 }
