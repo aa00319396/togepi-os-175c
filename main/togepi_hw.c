@@ -13,6 +13,9 @@
 #include "togepi_cloud.h"
 #include "togepi_ancs.h"
 #include "togepi_nets.h"
+#include "esp_attr.h"
+#include "esp_system.h"
+#include "esp_heap_caps.h"
 #include "assets_manifest.h"
 
 #include <stdio.h>
@@ -458,6 +461,51 @@ int  togepi_hw_get_volume(void) { return s_volume; }
 void togepi_hw_set_muted(bool muted) { s_muted = muted; }
 bool togepi_hw_is_muted(void) { return s_muted; }
 
+/* ==================== RESTART MEMORY: SETUP MODE + CRASH NOTES ==================== */
+/* Survives a restart, not a power-off */
+#define KEEP_MAGIC 0x54475332u
+typedef struct {
+    uint32_t magic;
+    uint32_t setup;       /* 1 = next start is setup mode */
+    uint32_t stage;       /* what the radio code was doing */
+} keep_t;
+static RTC_NOINIT_ATTR keep_t s_keep;
+static bool s_setup_mode = false;
+static bool s_skip_ble = false;
+static char s_crash_note[64] = "";
+
+void togepi_hw_stage(hw_stage_t st) { s_keep.stage = (uint32_t)st; }
+bool togepi_hw_setup_mode(void) { return s_setup_mode; }
+bool togepi_hw_ble_allowed(void) { return !s_skip_ble && !s_setup_mode; }
+const char *togepi_hw_crash_note(void) { return s_crash_note; }
+
+static void keep_read_at_boot(void) {
+    static const char *STAGE[] = { "一般使用", "啟動藍牙", "啟動 Wi-Fi", "啟動熱點" };
+    esp_reset_reason_t r = esp_reset_reason();
+    if (s_keep.magic != KEEP_MAGIC || r == ESP_RST_POWERON) memset(&s_keep, 0, sizeof(s_keep));
+    const char *why = r == ESP_RST_BROWNOUT ? "電壓不足" : r == ESP_RST_PANIC ? "程式錯誤" :
+                      (r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT) ? "沒有回應" : NULL;
+    if (why) {
+        uint32_t st = s_keep.stage < 4 ? s_keep.stage : 0;
+        snprintf(s_crash_note, sizeof(s_crash_note), "上次異常：%s（%s）", STAGE[st], why);
+        ESP_LOGE(TAG, "Abnormal restart: reason %d, stage %u", (int)r, (unsigned)st);
+        /* The radios did not come up: leave Bluetooth out this time instead of failing again and again */
+        if (st == HW_STAGE_BLE || st == HW_STAGE_WIFI) s_skip_ble = true;
+    }
+    s_setup_mode = (s_keep.setup == 1) && !why;
+    s_keep.magic = KEEP_MAGIC;
+    s_keep.setup = 0;                              /* one start only: a failure returns to normal use */
+    s_keep.stage = HW_STAGE_NORMAL;
+}
+
+/* Worker task. The wait lets the game save itself and the last web page reach the phone. */
+void togepi_hw_restart(bool into_setup) {
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    s_keep.setup = into_setup ? 1 : 0;
+    s_keep.stage = HW_STAGE_NORMAL;
+    esp_restart();
+}
+
 /* ==================== WI-FI: HOME / HOTSPOT CONNECTION + SOFTAP SETUP PAGE ==================== */
 static bool s_has_sta_ssid = false;
 static bool s_ap_on = false;
@@ -581,10 +629,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             sntp_set_time_sync_notification_cb(sntp_done_cb);
             esp_sntp_init();
         }
-        if (s_ap_on) {   /* setup finished: close the open hotspot after a minute */
-            esp_timer_stop(s_portal_timer);
-            esp_timer_start_once(s_portal_timer, 60000000ULL);
-        }
         ESP_LOGI(TAG, "Wi-Fi connected, IP=%s", s_ip_addr);
         togepi_cloud_post(CLOUD_JOB_ONLINE);
     }
@@ -661,8 +705,9 @@ static esp_err_t portal_post_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_sendstr(req, "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
                             "<body style='font-family:sans-serif;background:#0f172a;color:#fff;padding:30px;line-height:1.8'>"
-                            "<h2>已儲存！</h2>裝置正在連線，連上後熱點會自動關閉。請看裝置螢幕的狀態。");
-    togepi_cloud_post(new_ssid ? CLOUD_JOB_APPLY_WIFI : CLOUD_JOB_SYNC);
+                            "<h2>已儲存！</h2>裝置會重新開機並自動連線，這個熱點會關閉。要再新增一組 Wi-Fi，請從裝置重新開啟設定熱點。");
+    (void)new_ssid;
+    togepi_cloud_post(CLOUD_JOB_LEAVE_SETUP);
     return ESP_OK;
 }
 
@@ -743,66 +788,34 @@ void togepi_hw_wifi_boot(void) {
     esp_wifi_start();
 }
 
+/* Setup mode only: hotspot alone, no Bluetooth and no home network, so memory and power are at their best */
 void togepi_hw_start_wifi_portal(void) {
+    togepi_hw_stage(HW_STAGE_PORTAL);
     wifi_stack_init();
-    if (!s_has_sta_ssid) {
-        /* Nothing saved yet: pure AP on channel 1 without power save, so phones find it at once.
-         * WIFI_PS_NONE is not allowed while Bluetooth runs, therefore Bluetooth pauses here. */
-        togepi_ancs_stop();
-        esp_wifi_set_mode(WIFI_MODE_AP);
-        ap_config();
-        esp_wifi_start();
+    esp_wifi_set_mode(WIFI_MODE_AP);
+    ap_config();
+    if (esp_wifi_start() == ESP_OK) {
         esp_wifi_set_ps(WIFI_PS_NONE);
+        esp_wifi_set_max_tx_power(52);             /* 13 dBm: the phone is right here, and current peaks stay low */
+        s_ap_on = true;
+        snprintf(s_ip_addr, sizeof(s_ip_addr), "192.168.4.1");
+        httpd_ensure();
+        esp_timer_start_once(s_portal_timer, 600000000ULL);
     } else {
-        esp_wifi_set_mode(WIFI_MODE_APSTA);
-        ap_config();
-        esp_wifi_start();
+        ESP_LOGE(TAG, "Hotspot did not start");
     }
-    s_ap_on = true;
-    if (!s_wifi_up) snprintf(s_ip_addr, sizeof(s_ip_addr), "192.168.4.1");
-    httpd_ensure();
-    esp_timer_stop(s_portal_timer);
-    esp_timer_start_once(s_portal_timer, 600000000ULL);
+    togepi_hw_stage(HW_STAGE_NORMAL);
 }
 
-/* The setup page saved a new network */
-void togepi_hw_apply_wifi_creds(void) {
-    vTaskDelay(pdMS_TO_TICKS(1200));   /* let the "saved" page reach the phone first */
-    wifi_stack_init();
-    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-    s_retry = 0;
-    esp_timer_stop(s_retry_timer);
-    bool had = s_has_sta_ssid;
-    if (!nets_load()) return;
-    s_net_idx = 0;                         /* newest first */
-    if (had) {
-        s_has_sta_ssid = false;            /* this disconnect is on purpose: no automatic retry */
-        esp_wifi_disconnect();
-        vTaskDelay(pdMS_TO_TICKS(300));
-    }
-    esp_wifi_set_mode(s_ap_on ? WIFI_MODE_APSTA : WIFI_MODE_STA);
-    sta_config_apply();
-    s_has_sta_ssid = true;
-    esp_wifi_start();
-    esp_wifi_connect();
-}
-
-/* Hotspot open too long (or setup done): close it unless a phone is still connected */
+/* Hotspot open for ten minutes: go back to normal unless a phone is still connected */
 void togepi_hw_portal_timeout(void) {
     if (!s_ap_on) return;
     wifi_sta_list_t list;
-    if (!s_wifi_up && esp_wifi_ap_get_sta_list(&list) == ESP_OK && list.num > 0) {
+    if (esp_wifi_ap_get_sta_list(&list) == ESP_OK && list.num > 0) {
         esp_timer_start_once(s_portal_timer, 120000000ULL);
         return;
     }
-    s_ap_on = false;
-    if (s_has_sta_ssid) {
-        esp_wifi_set_mode(WIFI_MODE_STA);
-    } else {
-        esp_wifi_stop();
-        snprintf(s_ip_addr, sizeof(s_ip_addr), "Offline");
-        togepi_ancs_start();
-    }
+    togepi_hw_restart(false);
 }
 
 void togepi_hw_wifi_kick(void) {
@@ -828,6 +841,7 @@ void togepi_hw_get_status(hw_status_t *out) {
     out->ble_connected = togepi_ancs_connected();
     out->charging = s_charging;
     out->portal_on = s_ap_on;
+    out->free_ram_kb = (int)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
     out->wifi_saved = s_has_sta_ssid;
     snprintf(out->wifi_name, sizeof(out->wifi_name), "%s", s_nets.count ? s_nets.n[s_net_idx < s_nets.count ? s_net_idx : 0].ssid : "");
     out->screen_on = s_disp_on;
@@ -951,6 +965,7 @@ bool togepi_hw_mic_read(int16_t *out, int samples) {
 void togepi_hw_mic_close(void) { if (s_mic) esp_codec_dev_close(s_mic); }
 
 bool togepi_hw_init(void) {
+    keep_read_at_boot();
     setenv("TZ", "CST-8", 1);
     tzset();
     esp_pm_config_t pm_cfg = {

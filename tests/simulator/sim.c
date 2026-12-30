@@ -24,6 +24,7 @@ void togepi_hw_get_status(hw_status_t*o){*o=hs;} void togepi_hw_set_volume(int v
 
 uint32_t togepi_hw_take_steps(void){uint32_t s=stp;stp=0;return s;}
 static ancs_note_t note;static bool hasnote; bool togepi_ancs_take(ancs_note_t*o){if(!hasnote)return false;*o=note;hasnote=false;return true;}
+static bool SETUP;static const char*NOTE="";bool togepi_hw_setup_mode(void){return SETUP;} const char*togepi_hw_crash_note(void){return NOTE;}
 static cloud_job_t lastjob=-1; void togepi_cloud_post(cloud_job_t j){lastjob=j;}
 static voice_info_t vi;static voice_cmd_t vc;static bool hasvc;static int vstarts;
 void togepi_voice_start(const char*c){memset(&vi,0,sizeof vi);vi.state=VOICE_LISTENING;vstarts++;printf("ctx: %s\n",c);} void togepi_voice_finish(void){vi.state=VOICE_THINKING;} void togepi_voice_cancel(void){vi.state=VOICE_IDLE;}
@@ -72,7 +73,7 @@ int main(void){setenv("TZ","CST-8",1);tzset();setvbuf(stdout,0,_IONBF,0);
  open_agenda();CHECK(lastjob==CLOUD_JOB_SYNC);shot("18_agenda");close_overlay();
  s_timer_end_ms=0;s_mode=MODE_WATCH;run(700);shot("19_watch");hs.usb_plugged=false;run(21000);CHECK(bright==25);tp=(lv_point_t){233,150};down=true;run(700);down=false;run(100);CHECK(s_voice_ui);key(HW_EVT_BOOT_SHORT);CHECK(!s_voice_ui);
  hs.usb_plugged=true;s_mode=MODE_PET;open_timer_menu();run(100);tap(125,197);run(300);shot("20_timer");close_overlay();run(61000);CHECK(s_overlay&&s_alarm_until_ms);shot("21_alarm");close_overlay();
- open_settings_menu();shot("22_settings");close_overlay();open_portal_screen();hs.portal_on=true;run(300);shot("23_portal");strcpy(hs.wifi_name,"iPhone 熱點");hs.wifi_connected=true;run(300);shot("74_portal_ok");hs.wifi_connected=false;close_overlay();
+ open_settings_menu();shot("22_settings");close_overlay();open_portal_screen();shot("23_portal");lastjob=-1;tap(233,304);CHECK(lastjob==CLOUD_JOB_OPEN_PORTAL);shot("74_restarting");close_overlay();SETUP=true;open_portal_screen();hs.portal_on=true;run(300);shot("75_setup");{bool u=hs.usb_plugged;hs.usb_plugged=false;run(90000);CHECK(hs.screen_on&&s_overlay);hs.usb_plugged=u;}lastjob=-1;tap(233,397);run(200);CHECK(lastjob==CLOUD_JOB_LEAVE_SETUP);SETUP=false;hs.portal_on=false;NOTE="上次異常：啟動熱點（電壓不足）";hs.free_ram_kb=87;open_settings_menu();shot("76_note");NOTE="";close_overlay();
  strcpy(note.app,"jp.naver.line");strcpy(note.title,"小美");strcpy(note.body,"明天早上八點校門口集合，記得帶水壺和帽子喔！車子八點十分準時出發。");hs.screen_on=false;hasnote=true;run(300);CHECK(hs.screen_on&&s_overlay);shot("24_note");run(26000);CHECK(!s_overlay);
  hs.usb_plugged=false;g.sleep_sec=30;run(35000);CHECK(!hs.screen_on);
  /* waking touch must not press anything */

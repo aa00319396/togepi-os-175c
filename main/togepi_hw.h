@@ -27,6 +27,7 @@ typedef struct {
     bool wifi_saved;
     char wifi_name[33];     /* in use, or being tried */
     bool portal_on;
+    int  free_ram_kb;       /* lowest free internal RAM since start */
     bool ble_connected;
     bool charging;
     bool screen_on;
@@ -55,9 +56,16 @@ void togepi_hw_get_status(hw_status_t *out);
 /* Wi-Fi: call these from the cloud worker task (togepi_cloud_post), not from LVGL callbacks */
 void togepi_hw_wifi_boot(void);
 void togepi_hw_start_wifi_portal(void);
-void togepi_hw_apply_wifi_creds(void);
+void togepi_hw_restart(bool into_setup);
 void togepi_hw_portal_timeout(void);
 void togepi_hw_wifi_kick(void);
+
+/* Setup mode: a separate start with only the hotspot running */
+bool togepi_hw_setup_mode(void);
+bool togepi_hw_ble_allowed(void);
+typedef enum { HW_STAGE_NORMAL = 0, HW_STAGE_BLE, HW_STAGE_WIFI, HW_STAGE_PORTAL } hw_stage_t;
+void togepi_hw_stage(hw_stage_t st);
+const char *togepi_hw_crash_note(void);     /* "" when the last restart was normal */
 
 /* Speaker */
 void togepi_hw_set_volume(int percent);

@@ -25,7 +25,7 @@ static bool on=true,muted;void togepi_hw_get_status(hw_status_t*o){memset(o,0,si
 static int mpos,talk_from,talk_to;bool togepi_hw_mic_open(void){mpos=0;return true;}void togepi_hw_mic_close(void){}
 bool togepi_hw_mic_read(int16_t*o,int n){for(int i=0;i<n;i++,mpos++){float t=mpos/16000.0f;float a=(t>talk_from/10.0f&&t<talk_to/10.0f)?3000:0;o[i]=(int16_t)(a*sinf(t*1500)+(rand()%80)-40+200);}us+=n*1000000LL/16000;return true;}
 static size_t slen;static uint8_t s0;static int busy;void togepi_hw_play_speech(const uint8_t*u,size_t n){slen=n;s0=u[0];busy=3;}bool togepi_hw_speech_busy(void){return busy-->0;}void togepi_hw_stop_speech(void){busy=0;}
-void togepi_hw_wifi_kick(void){}void togepi_hw_wifi_boot(void){}void togepi_hw_start_wifi_portal(void){}void togepi_hw_apply_wifi_creds(void){}void togepi_hw_portal_timeout(void){}void togepi_ancs_start(void){}
+void togepi_hw_wifi_kick(void){}void togepi_hw_wifi_boot(void){}void togepi_hw_start_wifi_portal(void){}void togepi_hw_restart(bool b){}bool togepi_hw_setup_mode(void){return false;}bool togepi_hw_ble_allowed(void){return true;}void togepi_hw_stage(hw_stage_t s){}void togepi_hw_portal_timeout(void){}void togepi_ancs_start(void){}
 #define CHECK(c) printf("%s %s\n",(c)?"PASS":"**FAIL**",#c)
 int main(void){voice_info_t v;voice_cmd_t c;togepi_cloud_init();
  {uint8_t raw[9000];for(int i=0;i<9000;i++)raw[i]=i*7+3;size_t o;mbedtls_base64_encode((unsigned char*)ttsb,sizeof ttsb,&o,raw,9000);ttsb[o]=0;}

@@ -31,7 +31,7 @@
 #include "togepi_cloud.h"
 #include "togepi_ancs.h"
 
-#define APP_VERSION "2.3"
+#define APP_VERSION "2.4"
 
 LV_FONT_DECLARE(togepi_font_tc_16);
 LV_FONT_DECLARE(togepi_font_tc_20);
@@ -1680,21 +1680,38 @@ static void open_timer_menu(void) {
 static void portal_refresh(void) {
     hw_status_t st;
     togepi_hw_get_status(&st);
-    char b[300];
-    if (st.wifi_connected && !st.portal_on) snprintf(b, sizeof(b), "已連上 %s\n設定頁網址：\n%s", st.wifi_name, st.ip_addr);
-    else if (st.wifi_connected) snprintf(b, sizeof(b), "已連上 %s\n要改設定：手機連\nTogepiOS-175C\n再開 192.168.4.1", st.wifi_name);
-    else if (st.portal_on) snprintf(b, sizeof(b), "1. 手機 Wi-Fi 選\nTogepiOS-175C\n2. 瀏覽器開\n192.168.4.1\n%s", st.wifi_saved ? "正在尋找記住的 Wi-Fi…" : "等待設定中…");
-    else snprintf(b, sizeof(b), "熱點開啟中…");
+    char b[260];
+    if (togepi_hw_setup_mode())
+        snprintf(b, sizeof(b), "%s", st.portal_on ? "1. 手機 Wi-Fi 選\nTogepiOS-175C\n2. 瀏覽器開\n192.168.4.1" : "熱點開啟中…");
+    else if (st.wifi_connected) snprintf(b, sizeof(b), "已連上\n%s", st.wifi_name);
+    else snprintf(b, sizeof(b), "%s", st.wifi_saved ? "正在尋找\n記住的 Wi-Fi…" : "還沒有設定 Wi-Fi");
+    if (strcmp(lv_label_get_text(s_live_lbl), b) == 0) return;
     lv_obj_set_style_text_font(s_live_lbl, pick_font(b), 0);
     lv_label_set_text(s_live_lbl, b);
 }
 
-static void open_portal_screen(void) {
+static void cb_enter_setup(lv_event_t *e) {
+    (void)e;
+    state_save();
     lv_obj_t *ov = make_overlay_shell("Wi-Fi 設定");
-    s_live_lbl = add_live_label(ov, &togepi_font_tc_20, 0xE0F2FE, 116);
-    s_live_fn = portal_refresh;
+    lv_obj_t *l = add_live_label(ov, &togepi_font_tc_20, 0xFEF08A, 180);
+    lv_label_set_text(l, "重新開機中…\n螢幕會暗幾秒，\n這是正常的");
     togepi_cloud_post(CLOUD_JOB_OPEN_PORTAL);
+}
+
+static void open_portal_screen(void) {
+    bool setup = togepi_hw_setup_mode();
+    lv_obj_t *ov = make_overlay_shell("Wi-Fi 設定");
+    s_live_lbl = add_live_label(ov, &togepi_font_tc_20, 0xE0F2FE, setup ? 126 : 112);
+    s_live_fn = portal_refresh;
     portal_refresh();
+    if (setup) {
+        add_btn(ov, "完成，回房間", 143, 372, 180, 50, 0x334155, on_close_btn, NULL);
+        return;
+    }
+    lv_obj_t *l = add_live_label(ov, &togepi_font_tc_16, 0x94A3B8, 200);
+    lv_label_set_text(l, "新增或更改 Wi-Fi 時，\n裝置會先重新開機，約 5 秒");
+    add_btn(ov, "開啟設定熱點", 123, 272, 220, 64, 0x0891B2, cb_enter_setup, NULL);
     add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
@@ -1730,8 +1747,12 @@ static void open_settings_menu(void) {
     snprintf(b, sizeof(b), "iPhone 通知：%s", st.ble_connected ? "已連線" : "未連線");
     lv_label_set_text(l, b);
     lv_obj_t *l2 = add_live_label(ov, &togepi_font_tc_16, 0x94A3B8, 314);
-    snprintf(b, sizeof(b), "電量 %d%%%s｜v" APP_VERSION, st.battery_pct, st.charging ? " 充電中" : "");
+    snprintf(b, sizeof(b), "電量 %d%%%s｜v" APP_VERSION "｜%dK", st.battery_pct, st.charging ? " 充電中" : "", st.free_ram_kb);
     lv_label_set_text(l2, b);
+    if (togepi_hw_crash_note()[0]) {
+        lv_obj_t *l3 = add_live_label(ov, &togepi_font_tc_16, 0xFCA5A5, 342);
+        lv_label_set_text(l3, togepi_hw_crash_note());
+    }
     add_btn(ov, LV_SYMBOL_LEFT " 返回", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
@@ -2384,7 +2405,16 @@ static void frame_tick_cb(lv_timer_t *timer) {
         }
     }
 
-    background_events(t);
+    if (togepi_hw_setup_mode()) {
+        /* Leaving the instructions in any way ends setup mode */
+        static bool leaving = false;
+        if (!s_overlay && !leaving) {
+            leaving = true;
+            state_save();
+            togepi_cloud_post(CLOUD_JOB_LEAVE_SETUP);
+            show_toast("重新開機中，請稍等…", 5000);
+        }
+    } else background_events(t);
     if (s_alert_close_ms && t >= s_alert_close_ms) {
         close_overlay();
         s_last_act_ms = t - 3600000;                  /* nobody reacted: allow the screen to sleep again */
@@ -2393,7 +2423,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
     /* Auto-sleep when idle on battery. Menus get longer, the clock and flashlight longest. */
     hw_status_t st;
     togepi_hw_get_status(&st);
-    if (st.screen_on && !st.usb_plugged && g.sleep_sec > 0 && !s_voice_ui && !s_alert_close_ms) {
+    if (st.screen_on && !st.usb_plugged && g.sleep_sec > 0 && !s_voice_ui && !s_alert_close_ms && !togepi_hw_setup_mode()) {
         int64_t limit = (int64_t)g.sleep_sec * 1000;
         if (s_mode == MODE_FLASHLIGHT) limit = 300000;
         else if (s_mode == MODE_WATCH) limit = 600000;
@@ -3206,7 +3236,8 @@ void app_main(void) {
     lv_obj_add_event_cb(s_shield, on_shield, LV_EVENT_CLICKED, NULL);
 
     lv_timer_create(frame_tick_cb, 50, NULL);
-    show_toast("v" APP_VERSION "｜長按夥伴可以對話", 4000);
+    if (togepi_hw_setup_mode()) open_portal_screen();
+    else show_toast(togepi_hw_crash_note()[0] ? togepi_hw_crash_note() : "v" APP_VERSION "｜長按夥伴可以對話", 4000);
     togepi_hw_unlock();
 
     xTaskCreate(care_task, "care_loop", 4096, NULL, 3, NULL);

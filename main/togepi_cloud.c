@@ -485,6 +485,21 @@ static void forget_removed_features(void) {
     remove("/assets/memo.wav");
 }
 
+static void run_boot(void) {
+    forget_removed_features();
+    vTaskDelay(pdMS_TO_TICKS(1500));       /* screen, sound and sensors first; the radios draw the most current */
+    if (togepi_hw_setup_mode()) { togepi_hw_start_wifi_portal(); return; }
+    if (togepi_hw_ble_allowed()) {
+        togepi_hw_stage(HW_STAGE_BLE);
+        togepi_ancs_start();
+        vTaskDelay(pdMS_TO_TICKS(1200));
+    }
+    togepi_hw_stage(HW_STAGE_WIFI);
+    togepi_hw_wifi_boot();
+    vTaskDelay(pdMS_TO_TICKS(2500));
+    togepi_hw_stage(HW_STAGE_NORMAL);
+}
+
 static void worker(void *arg) {
     (void)arg;
     cloud_job_t job;
@@ -499,11 +514,11 @@ static void worker(void *arg) {
             continue;
         }
         switch (job) {
-            case CLOUD_JOB_BOOT:           forget_removed_features(); togepi_ancs_start(); togepi_hw_wifi_boot(); break;
-            case CLOUD_JOB_OPEN_PORTAL:    togepi_hw_start_wifi_portal(); break;
-            case CLOUD_JOB_APPLY_WIFI:     togepi_hw_apply_wifi_creds(); break;
+            case CLOUD_JOB_BOOT:           run_boot(); break;
+            case CLOUD_JOB_OPEN_PORTAL:    togepi_hw_restart(true); break;
+            case CLOUD_JOB_LEAVE_SETUP:    togepi_hw_restart(false); break;
             case CLOUD_JOB_PORTAL_TIMEOUT: togepi_hw_portal_timeout(); break;
-            case CLOUD_JOB_ONLINE:         togepi_ancs_start(); /* fall through */
+            case CLOUD_JOB_ONLINE:         /* fall through */
             case CLOUD_JOB_SYNC:           last_sync_us = esp_timer_get_time(); run_sync(); break;
             case CLOUD_JOB_VOICE:          run_voice(); break;
         }
