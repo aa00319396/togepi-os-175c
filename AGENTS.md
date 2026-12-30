@@ -1,6 +1,6 @@
 # TogepiOS — 專案規則
 
-電子寵物韌體，硬體為 Waveshare ESP32-S3-Touch-AMOLED-1.75C（466×466 圓形螢幕）。ESP-IDF v5.5、LVGL 9.5、C 語言。目前版本 v2.4。
+電子寵物韌體，硬體為 Waveshare ESP32-S3-Touch-AMOLED-1.75C（466×466 圓形螢幕）。ESP-IDF v5.5、LVGL 9.5、C 語言。目前版本 v2.5。
 
 一律用台灣繁體中文回覆使用者。開工前先讀 `docs_dev/HANDOFF.md`。
 

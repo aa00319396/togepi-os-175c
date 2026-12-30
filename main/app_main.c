@@ -31,7 +31,7 @@
 #include "togepi_cloud.h"
 #include "togepi_ancs.h"
 
-#define APP_VERSION "2.4"
+#define APP_VERSION "2.5"
 
 LV_FONT_DECLARE(togepi_font_tc_16);
 LV_FONT_DECLARE(togepi_font_tc_20);
@@ -1103,7 +1103,10 @@ static void cb_shop(lv_event_t *e) {
 
 static volatile bool s_care_call = false;
 
+static bool s_doze = false;      /* put to sleep by hand: only a touch, a key, a timer, an event or a call wakes it */
+
 static void screen_set(bool on) {
+    if (on) s_doze = false;
     if (on == togepi_hw_display_is_on()) return;
     togepi_hw_display_on(on);
     if (s_shield) {
@@ -1157,6 +1160,18 @@ static void cb_launcher(lv_event_t *e) {
     else if (id == 3) { close_overlay(); s_mode = MODE_WATCH; }
     else if (id == 4) { close_overlay(); s_mode = MODE_FLASHLIGHT; }
     else if (id == 5) open_settings_menu();
+    else if (id == 6) {
+        g.muted = !g.muted;
+        apply_settings();
+        state_save();
+        togepi_hw_play_tone(880, 80);              /* heard only when the sound is back on */
+        open_launcher();
+        show_toast(g.muted ? "已靜音" : "聲音已開啟", 1600);
+    } else if (id == 7) {
+        close_overlay();
+        screen_set(false);
+        s_doze = true;
+    }
 }
 
 /* ================= MENU BUILDERS (CIRCULAR-SAFE 466x466) ================= */
@@ -1739,9 +1754,9 @@ static void open_settings_menu(void) {
     add_btn(ov, b, 78, 150, 150, 54, 0xCA8A04, cb_setting, (void *)1);
     snprintf(b, sizeof(b), "音量 %u%%", g.volume);
     add_btn(ov, b, 238, 150, 150, 54, 0x0284C7, cb_setting, (void *)2);
-    add_btn(ov, g.muted ? "音效：關" : "音效：開", 78, 216, 150, 54, 0x475569, cb_setting, (void *)3);
-    if (g.sleep_sec == 0) snprintf(b, sizeof(b), "螢幕：常亮");
-    else snprintf(b, sizeof(b), "%u 秒關螢幕", g.sleep_sec);
+    add_btn(ov, g.muted ? "聲音：關" : "聲音：開", 78, 216, 150, 54, 0x475569, cb_setting, (void *)3);
+    if (g.sleep_sec == 0) snprintf(b, sizeof(b), "自動休眠：關");
+    else snprintf(b, sizeof(b), "%u 秒後休眠", g.sleep_sec);
     add_btn(ov, b, 238, 216, 150, 54, 0x475569, cb_setting, (void *)4);
     lv_obj_t *l = add_live_label(ov, &togepi_font_tc_16, 0x94A3B8, 288);
     snprintf(b, sizeof(b), "iPhone 通知：%s", st.ble_connected ? "已連線" : "未連線");
@@ -1775,9 +1790,12 @@ static void open_launcher(void) {
         { "ui_icons", 7, "時鐘", 0x3730A3 },      { "fx_toys", 2, "手電筒", 0xA16207 },     { "app_icons", 7, "設定", 0x475569 },
     };
     for (int i = 0; i < 6; i++) {
-        lv_obj_t *b = add_icon_btn(ov, L[i].sheet, L[i].cell, L[i].name, i % 2 ? 237 : 69, 94 + (i / 2) * 90, L[i].col, cb_launcher, i);
-        lv_obj_set_height(b, 80);
+        lv_obj_t *b = add_icon_btn(ov, L[i].sheet, L[i].cell, L[i].name, i % 2 ? 237 : 69, 80 + (i / 2) * 76, L[i].col, cb_launcher, i);
+        lv_obj_set_height(b, 68);
     }
+    /* Quick switches: red while muted */
+    add_btn(ov, g.muted ? LV_SYMBOL_MUTE " 靜音中" : LV_SYMBOL_VOLUME_MAX " 有聲音", 69, 310, 160, 60, g.muted ? 0xDC2626 : 0x15803D, cb_launcher, (void *)6);
+    add_btn(ov, LV_SYMBOL_POWER " 休眠", 237, 310, 160, 60, 0x1E293B, cb_launcher, (void *)7);
     add_btn(ov, LV_SYMBOL_CLOSE " 關閉", 163, 382, 140, 46, 0x334155, on_close_btn, NULL);
 }
 
@@ -2222,6 +2240,7 @@ static void background_events(int64_t t) {
         char who[120];
         snprintf(who, sizeof(who), "%s・%s", app_label(n.app), n.title);
         if (n.is_call) show_alert("來電！", who, n.body[0] ? n.body : "手機正在響", "rotom");
+        else if (s_doze) { }                         /* asleep on purpose: leave it to the phone */
         else if (playing || s_overlay) show_toast(who, 4000);
         else if (!(quiet_hours() && !togepi_hw_display_is_on())) show_alert("手機通知", who, n.body, "rotom");
         return;
@@ -2256,7 +2275,7 @@ static void background_events(int64_t t) {
 
     if (s_care_call) {
         s_care_call = false;
-        if (!playing && !s_overlay && !quiet_hours()) {
+        if (!playing && !s_overlay && !quiet_hours() && !s_doze) {
             const char *why = g.status == 2 ? "身體不舒服，快帶牠去治療！" : g.hunger < 18 ? "肚子好餓，想吃東西！" :
                               g.poops >= 2 ? "房間有便便，快幫忙打掃！" : "全身髒兮兮，想洗澡！";
             show_alert("需要你！", pet_name(), why, STAGE_CRIES[g.stage]);
@@ -2346,6 +2365,7 @@ static void update_brightness(int64_t t) {
     int want = g.brightness;
     if (s_mode == MODE_FLASHLIGHT) want = 100;
     else if (s_mode == MODE_WATCH && t - s_last_act_ms > 20000) want = g.brightness > 25 ? 25 : g.brightness;
+    if (s_alarm_until_ms && g.muted) want = (t / 400) % 2 ? 100 : 12;   /* a silent alarm flashes instead */
     if (want != cur) { cur = want; togepi_hw_set_brightness(want); }
 }
 
@@ -2371,6 +2391,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
             screen_set(false);
             continue;
         }
+        if (s_doze && (ev == HW_EVT_LIFT_WAKE || ev == HW_EVT_SHAKE)) continue;
         if (ev == HW_EVT_SHAKE) {
             static int64_t shake_ms = 0;
             if (!togepi_hw_display_is_on() || s_overlay || s_mode != MODE_PET || t - shake_ms < 8000) continue;
@@ -2490,7 +2511,7 @@ static void frame_tick_cb(lv_timer_t *timer) {
         }
         const char *bat = st.usb_plugged ? LV_SYMBOL_CHARGE : st.battery_pct > 85 ? LV_SYMBOL_BATTERY_FULL : st.battery_pct > 60 ? LV_SYMBOL_BATTERY_3 :
                           st.battery_pct > 35 ? LV_SYMBOL_BATTERY_2 : st.battery_pct > 12 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
-        snprintf(hbuf, sizeof(hbuf), "%s%s %s%s %s %d%%", clk, tm_txt, st.wifi_connected ? LV_SYMBOL_WIFI " " : "", st.ble_connected ? LV_SYMBOL_BLUETOOTH : "", bat, st.battery_pct);
+        snprintf(hbuf, sizeof(hbuf), "%s%s %s%s%s %s %d%%", clk, tm_txt, g.muted ? LV_SYMBOL_MUTE " " : "", st.wifi_connected ? LV_SYMBOL_WIFI " " : "", st.ble_connected ? LV_SYMBOL_BLUETOOTH : "", bat, st.battery_pct);
         if (s_mode == MODE_PET) place_text(hbuf, sizeof(hbuf));
         if (strcmp(lv_label_get_text(s_hud_pill), hbuf) != 0) lv_label_set_text(s_hud_pill, hbuf);
     }

@@ -69,7 +69,14 @@ int main(void){setenv("TZ","CST-8",1);tzset();setvbuf(stdout,0,_IONBF,0);
  start_bubble_game();run(5600);score_pop(3,190,200);shot("17_bubble");s_mode=MODE_PET;g.stage=1;
  ag=(agenda_t){.valid=true,.n_events=2,.n_mails=1,.n_tasks=2};strcpy(ag.status,"10:08 更新");strcpy(ag.events[0].when,"12/29 14:00");strcpy(ag.events[0].title,"五年級會議");ag.events[0].ts=sim_time(0)+4000;strcpy(ag.events[1].when,"12/30 09:00");strcpy(ag.events[1].title,"量販店採買與整理教室");ag.events[1].ts=sim_time(0)+90000;strcpy(ag.tasks[0],"批改作業");strcpy(ag.tasks[1],"繳電話費");strcpy(ag.mails[0].from,"教務處");strcpy(ag.mails[0].text,"期末成績請於週五前登錄完成");
  {uint8_t os=g.eevee_everstone;(void)os;}
- key(HW_EVT_BOOT_LONG);shot("03_os");tap(317,314);CHECK(s_overlay&&s_mode==MODE_PET);shot("71_from_os_settings");close_overlay();
+ key(HW_EVT_BOOT_LONG);shot("03_os");tap(317,266);CHECK(s_overlay&&s_mode==MODE_PET);shot("71_from_os_settings");close_overlay();
+ {bool u=hs.usb_plugged;g.muted=0;key(HW_EVT_BOOT_LONG);tap(149,340);CHECK(g.muted==1&&mut);shot("77_muted");run(2500);close_overlay();run(700);shot("78_hud_muted");
+ s_timer_end_ms=now_ms()+300;run(700);CHECK(s_alarm_until_ms!=0);{int lo=0,hi=0;for(int i=0;i<30;i++){run(60);if(bright==12)lo=1;if(bright==100)hi=1;}CHECK(lo&&hi);}close_overlay();
+ key(HW_EVT_BOOT_LONG);tap(149,340);CHECK(g.muted==0&&!mut);tap(317,340);CHECK(!hs.screen_on&&s_doze&&!s_overlay);
+ key(HW_EVT_LIFT_WAKE);CHECK(!hs.screen_on);strcpy(note.app,"jp.naver.line");note.is_call=false;hasnote=true;s_care_call=true;run(300);CHECK(!hs.screen_on&&!hasnote);
+ tap(233,250);CHECK(hs.screen_on&&!s_doze);run(300);screen_set(false);s_doze=true;key(HW_EVT_BOOT_SHORT);CHECK(hs.screen_on&&!s_overlay);
+ screen_set(false);s_doze=true;note.is_call=true;hasnote=true;run(300);CHECK(hs.screen_on&&s_overlay);note.is_call=false;close_overlay();
+ screen_set(false);s_doze=true;s_timer_end_ms=now_ms()+300;run(700);CHECK(hs.screen_on&&s_alarm_until_ms);close_overlay();screen_set(false);key(HW_EVT_LIFT_WAKE);CHECK(hs.screen_on);hs.usb_plugged=u;}
  open_agenda();CHECK(lastjob==CLOUD_JOB_SYNC);shot("18_agenda");close_overlay();
  s_timer_end_ms=0;s_mode=MODE_WATCH;run(700);shot("19_watch");hs.usb_plugged=false;run(21000);CHECK(bright==25);tp=(lv_point_t){233,150};down=true;run(700);down=false;run(100);CHECK(s_voice_ui);key(HW_EVT_BOOT_SHORT);CHECK(!s_voice_ui);
  hs.usb_plugged=true;s_mode=MODE_PET;open_timer_menu();run(100);tap(125,197);run(300);shot("20_timer");close_overlay();run(61000);CHECK(s_overlay&&s_alarm_until_ms);shot("21_alarm");close_overlay();

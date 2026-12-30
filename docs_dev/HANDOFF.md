@@ -1,4 +1,4 @@
-# TogepiOS v2.4 交接文件
+# TogepiOS v2.5 交接文件
 
 交接日期：2026-12-29｜取代舊的 v1.8 交接文件
 
@@ -6,7 +6,7 @@
 - 倉庫：https://github.com/aa00319396/togepi-os-175c （`main`）
 - 一鍵燒錄頁：https://aa00319396.github.io/togepi-os-175c/
 - 推上 `main` 會自動編譯並更新燒錄頁，約 5 分鐘。
-- v2.4 已由 GitHub Actions 編譯成功，韌體 3.1 MB（程式分區 6 MB）。
+- v2.5 已由 GitHub Actions 編譯成功，韌體 3.1 MB（程式分區 6 MB）。
 - **還沒在實機測過。** 只通過電腦模擬 71 項、語音流程 15 項，以及 4000 次隨機操作。
 
 ### 尚待實機確認
